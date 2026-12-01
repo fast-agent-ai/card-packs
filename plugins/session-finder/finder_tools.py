@@ -1,4 +1,4 @@
-"""Schema v3 plugin tools for session-atlas (CI-safe: no runtime fast_agent import)."""
+"""Schema v3 plugin tools for session-finder (CI-safe: no runtime fast_agent import)."""
 
 from __future__ import annotations
 
@@ -16,12 +16,12 @@ if TYPE_CHECKING:
     from fast_agent.plugins import PluginToolContext  # noqa: F401
 
 _PLUGIN_DIR = Path(__file__).resolve().parent
-_PACKAGE_DIR = _PLUGIN_DIR / "_session_atlas"
-_PACKAGE_NAME = "_session_atlas"
+_PACKAGE_DIR = _PLUGIN_DIR / "_session_finder"
+_PACKAGE_NAME = "_session_finder"
 
 
 def _ensure_package() -> None:
-    """Register the sibling ``_session_atlas`` package without mutating ``sys.path``."""
+    """Register the sibling ``_session_finder`` package without mutating ``sys.path``."""
     existing = sys.modules.get(_PACKAGE_NAME)
     existing_file = getattr(existing, "__file__", None)
     expected_init = (_PACKAGE_DIR / "__init__.py").resolve()
@@ -209,7 +209,7 @@ async def sessions_search(
     if overrides:
         parsed = replace(parsed, **overrides)
 
-    with store_mod.AtlasStore(db_path) as store:
+    with store_mod.FinderStore(db_path) as store:
         hits = store.search(
             parsed,
             current_home=current_home,
@@ -274,7 +274,7 @@ async def sessions_read(
     db_path = store_mod.resolve_db_path(config)
     current_home, _ = _resolve_current_context(ctx)
 
-    with store_mod.AtlasStore(db_path) as store:
+    with store_mod.FinderStore(db_path) as store:
         card = store.get_session(session_id, current_home=current_home)
         if card is None:
             return {"found": False, "error": f"Session '{session_id}' not found in index."}
@@ -333,7 +333,7 @@ async def sessions_open(
     db_path = store_mod.resolve_db_path(config)
     current_home, _ = _resolve_current_context(ctx)
 
-    with store_mod.AtlasStore(db_path) as store:
+    with store_mod.FinderStore(db_path) as store:
         card = store.get_session(session_id, current_home=current_home)
         if card is None:
             return {"status": "not_found", "error": f"Session '{session_id}' not found in index."}

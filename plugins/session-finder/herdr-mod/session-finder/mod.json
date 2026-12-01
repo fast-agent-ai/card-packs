@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "Session Finder",
+  "overlay": { "kind": "dialog", "frame": "none", "width": 0.94, "height": 0.86 },
+  "palette": [
+    {
+      "title": "Session Finder: find and resume a session",
+      "command": "mod.open",
+      "args": { "name": "session-finder" },
+      "group": "Sessions",
+      "words": "sessions resume history fast-agent finder search transcript"
+    }
+  ]
+}

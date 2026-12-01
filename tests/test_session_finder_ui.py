@@ -1,4 +1,4 @@
-"""Unit and integration tests for session-atlas UI, launch, render, tools, and commands."""
+"""Unit and integration tests for session-finder UI, launch, render, tools, and commands."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from unittest.mock import patch
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_DIR = REPO_ROOT / "plugins" / "session-atlas"
+PLUGIN_DIR = REPO_ROOT / "plugins" / "session-finder"
 
 
 def _load_module(name: str, path: Path):
@@ -35,15 +35,15 @@ def _load_module(name: str, path: Path):
     return mod
 
 
-session_atlas = _load_module("session_atlas_plugin_test", PLUGIN_DIR / "session_atlas.py")
-atlas_tools = _load_module("atlas_tools_plugin_test", PLUGIN_DIR / "atlas_tools.py")
+session_finder = _load_module("session_finder_plugin_test", PLUGIN_DIR / "session_finder.py")
+finder_tools = _load_module("finder_tools_plugin_test", PLUGIN_DIR / "finder_tools.py")
 
-import _session_atlas.launch as launch  # noqa: E402
-import _session_atlas.models as models  # noqa: E402
-import _session_atlas.picker as picker  # noqa: E402
-import _session_atlas.render as render  # noqa: E402
-import _session_atlas.scanner as scanner  # noqa: E402
-import _session_atlas.store as store_mod  # noqa: E402
+import _session_finder.launch as launch  # noqa: E402
+import _session_finder.models as models  # noqa: E402
+import _session_finder.picker as picker  # noqa: E402
+import _session_finder.render as render  # noqa: E402
+import _session_finder.scanner as scanner  # noqa: E402
+import _session_finder.store as store_mod  # noqa: E402
 
 
 def _make_card(
@@ -136,7 +136,7 @@ def _populate_store(
         shell_enabled=False,
     )
 
-    with store_mod.AtlasStore(db_path) as st:
+    with store_mod.FinderStore(db_path) as st:
         st.upsert_bundles(
             [
                 models.IndexedSessionBundle(
@@ -491,7 +491,7 @@ class RenderTests(unittest.TestCase):
             elapsed_ms=145,
         )
         status = models.StoreStatus(
-            db_path="/tmp/atlas.sqlite3",
+            db_path="/tmp/finder.sqlite3",
             db_size_bytes=65536,
             homes_total=2,
             homes_hidden=0,
@@ -560,11 +560,11 @@ class ToolsAndCommandsTests(unittest.TestCase):
             os.environ,
             {
                 "HOME": str(self.fake_home),
-                "SESSION_ATLAS_DATA_DIR": str(self.root / "data"),
+                "SESSION_FINDER_DATA_DIR": str(self.root / "data"),
             },
         )
         self._env_patch.start()
-        self.db_path = self.root / "atlas.sqlite3"
+        self.db_path = self.root / "finder.sqlite3"
         self.ws_a = self.root / "proj-a"
         self.ws_b = self.root / "proj-b"
         self.card_a, self.card_b = _populate_store(self.db_path, self.ws_a, self.ws_b)
@@ -589,7 +589,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
 
         settings = SimpleNamespace(
             plugins=SimpleNamespace(
-                config={"session-atlas": {"db_path": str(self.db_path)}}
+                config={"session-finder": {"db_path": str(self.db_path)}}
             )
         )
         return SimpleNamespace(
@@ -604,25 +604,25 @@ class ToolsAndCommandsTests(unittest.TestCase):
             load_message_history=_load_history,
         )
 
-    def test_atlas_tools_search_read_and_open(self) -> None:
+    def test_finder_tools_search_read_and_open(self) -> None:
         ctx = SimpleNamespace(
             config={"db_path": str(self.db_path)},
             session_cwd=self.ws_a,
             context=None,
         )
         with patch.object(launch, "probe_live_sessions", return_value={}):
-            res = asyncio.run(atlas_tools.sessions_search(ctx, query="ARD well-known"))
+            res = asyncio.run(finder_tools.sessions_search(ctx, query="ARD well-known"))
         self.assertGreaterEqual(res["count"], 1)
         self.assertEqual(res["results"][0]["session_id"], self.card_a.session_id)
 
-        read_res = asyncio.run(atlas_tools.sessions_read(ctx, self.card_a.session_id))
+        read_res = asyncio.run(finder_tools.sessions_read(ctx, self.card_a.session_id))
         self.assertTrue(read_res["found"])
         self.assertIn("ARD well-known", read_res["transcript"])
 
         # Search with multi-word since="last week" and mid-query natural time words
         with patch.object(launch, "probe_live_sessions", return_value={}):
             res_since = asyncio.run(
-                atlas_tools.sessions_search(ctx, query="ARD well-known", since="last week")
+                finder_tools.sessions_search(ctx, query="ARD well-known", since="last week")
             )
         self.assertGreaterEqual(res_since["count"], 1)
 
@@ -632,20 +632,20 @@ class ToolsAndCommandsTests(unittest.TestCase):
             patch.object(launch, "is_herdr_available", return_value=True),
             patch.object(launch, "probe_live_sessions", return_value={}),
         ):
-            open_res = asyncio.run(atlas_tools.sessions_open(ctx, self.card_b.session_id))
+            open_res = asyncio.run(finder_tools.sessions_open(ctx, self.card_b.session_id))
         self.assertEqual(open_res["status"], "needs_user")
         self.assertFalse(open_res["same_home"])
         self.assertIn(self.card_b.session_id, open_res["user_command"])
         self.assertIn(self.card_b.session_id, open_res["shell_command"])
 
-        with store_mod.AtlasStore(self.db_path) as st:
+        with store_mod.FinderStore(self.db_path) as st:
             suggestions = st.recent_suggestions()
         self.assertIn(self.card_b.uid, suggestions)
 
     def test_complete_sessions_sql_only(self) -> None:
         settings = SimpleNamespace(
             plugins=SimpleNamespace(
-                config={"session-atlas": {"db_path": str(self.db_path)}}
+                config={"session-finder": {"db_path": str(self.db_path)}}
             )
         )
         ctx_top = SimpleNamespace(
@@ -656,7 +656,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             settings=settings,
             session_cwd=self.ws_a,
         )
-        top_items = asyncio.run(session_atlas.complete_sessions(ctx_top))
+        top_items = asyncio.run(session_finder.complete_sessions(ctx_top))
         values = {c.value for c in top_items}
         self.assertIn("dirs", values)
         self.assertIn("ask", values)
@@ -670,7 +670,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             settings=settings,
             session_cwd=self.ws_a,
         )
-        show_items = asyncio.run(session_atlas.complete_sessions(ctx_show))
+        show_items = asyncio.run(session_finder.complete_sessions(ctx_show))
         self.assertIn(self.card_a.session_id, {c.value for c in show_items})
 
         ctx_dirs = SimpleNamespace(
@@ -681,19 +681,19 @@ class ToolsAndCommandsTests(unittest.TestCase):
             settings=settings,
             session_cwd=self.ws_a,
         )
-        dirs_items = asyncio.run(session_atlas.complete_sessions(ctx_dirs))
+        dirs_items = asyncio.run(session_finder.complete_sessions(ctx_dirs))
         self.assertIn("30d", {c.value for c in dirs_items})
 
     def test_sessions_command_status_dirs_show(self) -> None:
-        res_status = asyncio.run(session_atlas.sessions_command(self._make_ctx("status --plain")))
+        res_status = asyncio.run(session_finder.sessions_command(self._make_ctx("status --plain")))
         self.assertIn("Index Status", res_status.message)
 
-        res_dirs = asyncio.run(session_atlas.sessions_command(self._make_ctx("dirs 30d --plain")))
+        res_dirs = asyncio.run(session_finder.sessions_command(self._make_ctx("dirs 30d --plain")))
         self.assertIn("proj-a", res_dirs.message)
 
         with patch.object(launch, "probe_live_sessions", return_value={}):
             res_show = asyncio.run(
-                session_atlas.sessions_command(
+                session_finder.sessions_command(
                     self._make_ctx(f"show {self.card_a.session_id} --plain")
                 )
             )
@@ -726,7 +726,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         ctx.agent = _FakeGenerateAgent()
         original = list(ctx.message_history)
 
-        res = asyncio.run(session_atlas.sessions_command(ctx))
+        res = asyncio.run(session_finder.sessions_command(ctx))
         self.assertEqual(ctx.message_history, original)
         self.assertEqual(len(captured_calls), 1)
         params, tools = captured_calls[0]
@@ -749,7 +749,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
 
         ctx2 = self._make_ctx("ask ARD well-known", is_tui=True)
         ctx2.agent = _SendOnlyAgent()
-        res2 = asyncio.run(session_atlas.sessions_command(ctx2))
+        res2 = asyncio.run(session_finder.sessions_command(ctx2))
         self.assertFalse(send_called)
         self.assertIn("261130-1000-aaaa", res2.markdown)
 
@@ -757,9 +757,8 @@ class ToolsAndCommandsTests(unittest.TestCase):
         manifest_path = PLUGIN_DIR / "plugin.yaml"
         data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(data["schema_version"], 3)
-        self.assertEqual(data["name"], "session-atlas")
-        self.assertEqual(data["version"], "0.2.1")
-        self.assertEqual(models.PLUGIN_VERSION, "0.2.1")
+        self.assertEqual(data["name"], "session-finder")
+        self.assertEqual(data["version"], models.PLUGIN_VERSION)
         self.assertIn("sessions", data["commands"])
         self.assertIn("post_user_turn", data["hooks"])
         self.assertEqual(
@@ -782,22 +781,22 @@ class ToolsAndCommandsTests(unittest.TestCase):
 
         loaded = load_plugin_manifest(PLUGIN_DIR)
         self.assertEqual(loaded.schema_version, 3)
-        self.assertEqual(loaded.name, "session-atlas")
-        self.assertEqual(loaded.version, "0.2.1")
+        self.assertEqual(loaded.name, "session-finder")
+        self.assertEqual(loaded.version, models.PLUGIN_VERSION)
         self.assertIn("sessions", loaded.commands)
         self.assertIsNotNone(loaded.post_user_turn)
 
         # Load all three host entrypoints through fast-agent's real loaders
         action_fn = load_plugin_command_action_function(
-            "./session_atlas.py:sessions_command",
+            "./session_finder.py:sessions_command",
             base_path=PLUGIN_DIR,
         )
         completer_fn = load_plugin_command_completion_function(
-            "./session_atlas.py:complete_sessions",
+            "./session_finder.py:complete_sessions",
             base_path=PLUGIN_DIR,
         )
         post_turn_fn = load_plugin_post_user_turn_function(
-            f"{PLUGIN_DIR / 'session_atlas.py'}:on_post_user_turn"
+            f"{PLUGIN_DIR / 'session_finder.py'}:on_post_user_turn"
         )
         self.assertTrue(callable(action_fn))
         self.assertTrue(callable(completer_fn))
@@ -806,7 +805,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         # Await the host-loaded async completer
         settings = SimpleNamespace(
             plugins=SimpleNamespace(
-                config={"session-atlas": {"db_path": str(self.db_path)}}
+                config={"session-finder": {"db_path": str(self.db_path)}}
             )
         )
         ctx_top = SimpleNamespace(
@@ -823,7 +822,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         # Verify on_post_user_turn honors ctx.config['data_dir'] from real PluginPostUserTurnContext
         with tempfile.TemporaryDirectory() as hook_tmp:
             hook_root = Path(hook_tmp)
-            hook_data_dir = hook_root / "custom-atlas-data"
+            hook_data_dir = hook_root / "custom-finder-data"
             hook_ws = hook_root / "hook-ws"
             hook_sessions = hook_ws / ".fast-agent" / "sessions"
             hook_sid = "261201-1500-hook"
@@ -847,7 +846,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
                 current_session=SimpleNamespace(info=SimpleNamespace(name=hook_sid)),
             )
             hook_ctx = PluginPostUserTurnContext(
-                plugin_name="session-atlas",
+                plugin_name="session-finder",
                 agent_name="default",
                 turn_usage=(),
                 session_usage=(),
@@ -860,9 +859,9 @@ class ToolsAndCommandsTests(unittest.TestCase):
             ):
                 asyncio.run(post_turn_fn(hook_ctx))
 
-            expected_db = hook_data_dir / "atlas.sqlite3"
+            expected_db = hook_data_dir / "finder.sqlite3"
             self.assertTrue(expected_db.is_file())
-            with store_mod.AtlasStore(expected_db) as st:
+            with store_mod.FinderStore(expected_db) as st:
                 found = st.get_session(hook_sid)
             self.assertIsNotNone(found)
             self.assertEqual(found.title, "Hook config data_dir check")
@@ -872,7 +871,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             fresh_data_dir = Path(tmp) / "never-created-dir"
             settings = SimpleNamespace(
                 plugins=SimpleNamespace(
-                    config={"session-atlas": {"data_dir": str(fresh_data_dir)}}
+                    config={"session-finder": {"data_dir": str(fresh_data_dir)}}
                 )
             )
             ctx = SimpleNamespace(
@@ -885,21 +884,21 @@ class ToolsAndCommandsTests(unittest.TestCase):
                 is_tui=False,
                 message_history=[],
             )
-            res = asyncio.run(session_atlas.sessions_command(ctx))
+            res = asyncio.run(session_finder.sessions_command(ctx))
             self.assertIn("DRY RUN", res.message)
             self.assertFalse(fresh_data_dir.exists())
-            self.assertFalse((fresh_data_dir / "atlas.sqlite3").exists())
+            self.assertFalse((fresh_data_dir / "finder.sqlite3").exists())
 
             # Also verify dry-run against an existing DB does not mutate it
-            with store_mod.AtlasStore(self.db_path) as st:
+            with store_mod.FinderStore(self.db_path) as st:
                 before_total = st.status().sessions_total
             res2 = asyncio.run(
-                session_atlas.sessions_command(
+                session_finder.sessions_command(
                     self._make_ctx(f"sweep --dry-run --plain {self.ws_a}")
                 )
             )
             self.assertIn("DRY RUN", res2.message)
-            with store_mod.AtlasStore(self.db_path) as st:
+            with store_mod.FinderStore(self.db_path) as st:
                 after_total = st.status().sessions_total
             self.assertEqual(before_total, after_total)
 
@@ -931,8 +930,8 @@ class ToolsAndCommandsTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        with store_mod.AtlasStore(self.db_path) as st:
-            session_atlas.scanner.scan_home(st, self.ws_a / ".fast-agent", workspace_dir=self.ws_a)
+        with store_mod.FinderStore(self.db_path) as st:
+            session_finder.scanner.scan_home(st, self.ws_a / ".fast-agent", workspace_dir=self.ws_a)
             child_card = st.get_session("261130-1005-chld")
         self.assertIsNotNone(child_card)
         assert child_card is not None
@@ -971,7 +970,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         self.assertIn("non-resumable child session", md_str)
         self.assertNotIn("/resume 261130-1005-chld", md_str)
 
-        # 3. atlas_tools.sessions_search & sessions_open
+        # 3. finder_tools.sessions_search & sessions_open
         ctx = SimpleNamespace(
             config={"db_path": str(self.db_path)},
             session_cwd=self.ws_a,
@@ -979,7 +978,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         )
         with patch.object(launch, "probe_live_sessions", return_value={}):
             s_res = asyncio.run(
-                atlas_tools.sessions_search(ctx, query="Nested worker subagent", include_workers=True)
+                finder_tools.sessions_search(ctx, query="Nested worker subagent", include_workers=True)
             )
         child_hits = [r for r in s_res["results"] if r["session_id"] == "261130-1005-chld"]
         self.assertEqual(len(child_hits), 1)
@@ -987,7 +986,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         self.assertIsNone(child_hits[0]["resume_command"])
         self.assertIsNone(child_hits[0]["shell_command"])
 
-        open_res = asyncio.run(atlas_tools.sessions_open(ctx, "261130-1005-chld"))
+        open_res = asyncio.run(finder_tools.sessions_open(ctx, "261130-1005-chld"))
         self.assertEqual(open_res["status"], "non_resumable")
         self.assertEqual(open_res["parent_session_id"], self.card_a.session_id)
         self.assertIsNone(open_res["resume_command"])
@@ -996,7 +995,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         # 4. /sessions open <child_id> falls back to show_summary without --resume
         with patch.object(launch, "probe_live_sessions", return_value={}):
             cmd_open = asyncio.run(
-                session_atlas.sessions_command(self._make_ctx("open 261130-1005-chld"))
+                session_finder.sessions_command(self._make_ctx("open 261130-1005-chld"))
             )
         self.assertIn("non-resumable child session", cmd_open.message)
         self.assertNotIn("--resume 261130-1005-chld", cmd_open.message)
@@ -1058,7 +1057,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             patch.object(launch, "fetch_live_terminal_snapshot", return_value=({}, {})),
             patch.object(picker, "run_session_browser", side_effect=_fake_run_browser),
         ):
-            res = asyncio.run(session_atlas.sessions_command(ctx))
+            res = asyncio.run(session_finder.sessions_command(ctx))
 
         self.assertEqual(res.message, "Session browser closed.")
         self.assertEqual(len(captured_states), 1)
@@ -1074,7 +1073,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
 
         # 1. /sessions status on a missing DB must NOT create the DB file
         with tempfile.TemporaryDirectory() as tmp:
-            missing_db = Path(tmp) / "fresh" / "atlas.sqlite3"
+            missing_db = Path(tmp) / "fresh" / "finder.sqlite3"
             ctx_missing = SimpleNamespace(
                 arguments="status --plain",
                 config={"db_path": str(missing_db)},
@@ -1084,12 +1083,12 @@ class ToolsAndCommandsTests(unittest.TestCase):
                 agent=None,
                 context=None,
             )
-            res_missing = asyncio.run(session_atlas.sessions_command(ctx_missing))
+            res_missing = asyncio.run(session_finder.sessions_command(ctx_missing))
             self.assertFalse(missing_db.exists())
             self.assertIn("0", res_missing.message)
 
             # 2. /sessions status and sweep --dry-run on an incompatible v1 DB must NOT mutate it
-            v1_db = Path(tmp) / "v1" / "atlas.sqlite3"
+            v1_db = Path(tmp) / "v1" / "finder.sqlite3"
             v1_db.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(str(v1_db))
             conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -1107,7 +1106,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
                 agent=None,
                 context=None,
             )
-            res_v1_status = asyncio.run(session_atlas.sessions_command(ctx_v1_status))
+            res_v1_status = asyncio.run(session_finder.sessions_command(ctx_v1_status))
             self.assertIn(str(v1_db), res_v1_status.message)
 
             ctx_v1_sweep = SimpleNamespace(
@@ -1119,7 +1118,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
                 agent=None,
                 context=None,
             )
-            res_v1_sweep = asyncio.run(session_atlas.sessions_command(ctx_v1_sweep))
+            res_v1_sweep = asyncio.run(session_finder.sessions_command(ctx_v1_sweep))
             self.assertIn("DRY RUN", res_v1_sweep.message)
 
             conn2 = sqlite3.connect(str(v1_db))
@@ -1153,7 +1152,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             patch.object(launch, "fetch_live_terminal_snapshot", return_value=({}, {})),
             patch.object(picker, "run_session_browser", side_effect=_fake_run_browser),
         ):
-            asyncio.run(session_atlas.sessions_command(ctx_drill))
+            asyncio.run(session_finder.sessions_command(ctx_drill))
 
         self.assertEqual(len(captured_state), 1)
         drilled = captured_state[0]
@@ -1328,7 +1327,7 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
             ws = Path(tmp) / "proj"
             ws.mkdir(parents=True, exist_ok=True)
             home = ws / ".fast-agent"
-            db_path = Path(tmp) / "atlas.sqlite3"
+            db_path = Path(tmp) / "finder.sqlite3"
             now = int(time.time() * 1000)
 
             seed_mgr = SessionManager(
@@ -1362,7 +1361,7 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
                     _make_card("261201-1003-ghst", cwd=str(ws), home_dir=str(home), state="pruned", last_activity_ms=now - 4000),
                 ]
 
-                with store_mod.AtlasStore(db_path) as store:
+                with store_mod.FinderStore(db_path) as store:
                     store.upsert_bundles(
                         [
                             models.IndexedSessionBundle(
@@ -1453,7 +1452,7 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
                     self._dispatch_key(browser, "y")
                     self.assertFalse(state.confirm_delete_open)
 
-                    # Disk session deleted from disk + AtlasStore; ghost purged; busy skipped & kept marked
+                    # Disk session deleted from disk + FinderStore; ghost purged; busy skipped & kept marked
                     self.assertFalse(sdir_del.exists())
                     self.assertIsNone(store.get_session(cards[1].uid))
                     self.assertIsNone(store.get_session(cards[3].uid))
@@ -1484,7 +1483,7 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
             ws = Path(tmp) / "proj"
             ws.mkdir(parents=True, exist_ok=True)
             home = ws / ".fast-agent"
-            db_path = Path(tmp) / "atlas.sqlite3"
+            db_path = Path(tmp) / "finder.sqlite3"
 
             mgr = SessionManager(
                 cwd=ws,
@@ -1503,7 +1502,7 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
             backup_dir = orig_dir.parent / "261201-1200-orig-backup"
             shutil.copytree(orig_dir, backup_dir)
 
-            with store_mod.AtlasStore(db_path) as store:
+            with store_mod.FinderStore(db_path) as store:
                 scanner.scan_home(store, home, workspace_dir=ws)
                 all_hits = store.search(models.ParsedQuery(raw=""))
                 by_dir = {Path(h.card.session_dir).resolve(): h.card for h in all_hits}
@@ -1596,6 +1595,7 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
             "pane.split": {"direction", "pane", "argv", "mod", "props"},
             "pane.rename": {"pane", "name"},
             "pane.focus": {"pane", "terminal"},
+            "terminal.open": {"argv", "folder", "place", "name"},
         }
         recorded_do_calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -1608,6 +1608,14 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
                 return ""
             if binary == "/usr/bin/herdr-app" and args == ("ls",):
                 return {"spaces": [{"tabs": [{"terminals": [{"terminal": "t100", "pane": "p10"}]}]}]}
+            if binary == "/usr/bin/herdr-app" and args == ("commands",):
+                return json.dumps([
+                    {"name": name, "args": [{"name": arg} for arg in sorted(names)]}
+                    for name, names in valid_herdr_do_args.items()
+                ])
+            if binary == "/usr/bin/herdr-app" and args == ("status",):
+                # Origin pane is NOT focused -> must use explicit-pane pane.split
+                return {"focused_pane": "p99"}
             if binary == "/usr/bin/herdr-app" and args[0] == "do":
                 cmd_name = args[1]
                 payload = json.loads(args[2])
@@ -1624,7 +1632,8 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             start_dir = Path(tmp) / "caller-dir"
-            target_dir = Path(tmp) / "target dir with spaces"
+            # Problematic path with leading hyphen, spaces, quotes, $VAR, backticks, and semicolon
+            target_dir = Path(tmp) / '-dir with \'single\' "double" $HOME `id`; semi'
             start_dir.mkdir(parents=True, exist_ok=True)
             target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1676,6 +1685,362 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
                 self.assertEqual(Path(observed["pwd"]).resolve(), target_dir.resolve())
             self.assertIn("--resume", observed["args"])
             self.assertIn("2611271235-T69Gjc", observed["args"])
+
+    def test_open_herdr_pane_uses_native_terminal_open_when_focused_and_local(self) -> None:
+        valid_herdr_do_args = {
+            "terminal.open": {"argv", "folder", "place", "name"},
+            "pane.rename": {"pane", "name"},
+        }
+        herdr_commands_json = json.dumps(
+            [
+                {
+                    "name": "terminal.open",
+                    "args": [
+                        {"name": "argv", "required": False},
+                        {"name": "folder", "required": False},
+                        {"name": "place", "required": False},
+                        {"name": "name", "required": False},
+                    ],
+                },
+                {"name": "pane.rename", "args": [{"name": "pane"}, {"name": "name"}]},
+            ]
+        )
+        recorded_do_calls: list[tuple[str, dict[str, Any]]] = []
+        recorded_hc_labels: list[tuple[str, ...]] = []
+        startup_checked = False
+
+        async def _fake_run_command(binary: str, *args: str, expect_json: bool = True, timeout: float = 10.0):
+            nonlocal startup_checked
+            if binary == "/usr/bin/hc" and args == ("get", "t100", "--json"):
+                return {"address": "t100", "state": "live", "cols": 180, "rows": 50, "cwd": "/tmp/caller"}
+            if binary == "/usr/bin/hc" and args == ("get", "t200", "--json"):
+                startup_checked = True
+                return {"address": "t200", "state": "live", "agent": "fast-agent"}
+            if binary == "/usr/bin/hc" and args[:2] == ("label", "t200"):
+                recorded_hc_labels.append(args)
+                return ""
+            if binary == "/usr/bin/herdr-app" and args == ("ls",):
+                return {
+                    "spaces": [
+                        {
+                            "id": "sp1",
+                            "machine": None,
+                            "tabs": [{"id": "tb1", "terminals": [{"terminal": "t100", "pane": "p10"}]}],
+                        }
+                    ]
+                }
+            if binary == "/usr/bin/herdr-app" and args == ("status",):
+                return {"space": "sp1", "tab": "tb1", "focused_pane": "p10"}
+            if binary == "/usr/bin/herdr-app" and args == ("commands",):
+                return herdr_commands_json
+            if binary == "/usr/bin/herdr-app" and args[0] == "do":
+                cmd_name = args[1]
+                payload = json.loads(args[2])
+                unknown = set(payload.keys()) - valid_herdr_do_args[cmd_name]
+                if unknown:
+                    raise RuntimeError(
+                        f"{cmd_name}: unknown argument(s): {', '.join(sorted(unknown))}"
+                    )
+                recorded_do_calls.append((cmd_name, payload))
+                if cmd_name == "terminal.open":
+                    return {"pane": "p11", "terminal": "t200"}
+                return ""
+            raise AssertionError(f"Unexpected command: {binary} {args}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = Path(tmp) / '-quoted \'dir\' "with" $VAR & spaces; semi'
+            target_dir.mkdir(parents=True, exist_ok=True)
+            card = _make_card(
+                "2611271235-T69Gjc",
+                cwd=str(target_dir),
+                home_dir=str(target_dir / ".fast-agent"),
+                title="Native Herdr Launch Session",
+            )
+            with (
+                patch.dict(os.environ, {"HC_TERMINAL_ID": "t100"}),
+                patch.object(launch, "_hc_binary", return_value="/usr/bin/hc"),
+                patch.object(launch, "_herdr_app_binary", return_value="/usr/bin/herdr-app"),
+                patch.object(launch, "_run_command", side_effect=_fake_run_command),
+            ):
+                outcome = asyncio.run(
+                    launch._open_herdr_pane(
+                        card,
+                        config={"launch_prefix": "fast-agent go"},
+                    )
+                )
+
+            self.assertEqual(outcome.status, "opened", msg=outcome.message)
+            self.assertEqual(outcome.terminal_id, "t200")
+            self.assertTrue(startup_checked)
+            self.assertEqual(recorded_hc_labels, [("label", "t200", "session=2611271235-T69Gjc")])
+
+            open_calls = [payload for cmd, payload in recorded_do_calls if cmd == "terminal.open"]
+            self.assertEqual(len(open_calls), 1)
+            self.assertFalse(any(cmd == "pane.split" for cmd, _ in recorded_do_calls))
+            open_payload = open_calls[0]
+            self.assertEqual(open_payload["folder"], str(target_dir))
+            self.assertEqual(open_payload["place"], "right")
+            self.assertEqual(open_payload["name"], "Native Herdr Launch Session")
+            # Native argv: must NOT be wrapped in sh -c / cmd.exe
+            self.assertNotIn("-c", open_payload["argv"][:2])
+            self.assertEqual(open_payload["argv"][-2:], ["--resume", "2611271235-T69Gjc"])
+
+            rename_calls = [payload for cmd, payload in recorded_do_calls if cmd == "pane.rename"]
+            self.assertEqual(
+                rename_calls,
+                [{"pane": "p11", "name": "Native Herdr Launch Session"}],
+            )
+
+    def test_open_herdr_pane_fallbacks_for_unfocused_remote_legacy_and_headless(self) -> None:
+        full_commands_json = json.dumps(
+            [
+                {
+                    "name": "terminal.open",
+                    "args": [
+                        {"name": "argv"},
+                        {"name": "folder"},
+                        {"name": "place"},
+                        {"name": "name"},
+                    ],
+                }
+            ]
+        )
+        legacy_commands_json = json.dumps(
+            [{"name": "pane.split", "args": [{"name": "direction"}, {"name": "pane"}, {"name": "argv"}]}]
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = Path(tmp) / "workspace"
+            target_dir.mkdir(parents=True, exist_ok=True)
+            card = _make_card(
+                "2611271235-T69Gjc",
+                cwd=str(target_dir),
+                home_dir=str(target_dir / ".fast-agent"),
+                title="Fallback check",
+            )
+
+            cases = [
+                (
+                    "layout_block_focused",
+                    "t100",
+                    {"spaces": [{"id": "sp1", "machine": None, "tabs": [{"id": "tb1", "terminals": [{"terminal": "t100", "pane": "p10"}]}]}]},
+                    {"space": "sp1", "tab": "tb1", "focused_pane": None},
+                    full_commands_json,
+                    "pane.split",
+                    "p10",
+                ),
+                (
+                    "remote_machine_space",
+                    "workstation-remote/t100",
+                    {
+                        "spaces": [
+                            {
+                                "id": "workstation-remote/sp1",
+                                "machine": "workstation-remote",
+                                "tabs": [
+                                    {
+                                        "id": "workstation-remote/tb1",
+                                        "terminals": [{"terminal": "workstation-remote/t100", "pane": "workstation-remote/p10"}],
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                    {"space": "workstation-remote/sp1", "tab": "workstation-remote/tb1", "focused_pane": "workstation-remote/p10"},
+                    full_commands_json,
+                    "pane.split",
+                    "workstation-remote/p10",
+                ),
+                (
+                    "legacy_herdr_without_terminal_open",
+                    "t100",
+                    {"spaces": [{"id": "sp1", "machine": None, "tabs": [{"id": "tb1", "terminals": [{"terminal": "t100", "pane": "p10"}]}]}]},
+                    {"space": "sp1", "tab": "tb1", "focused_pane": "p10"},
+                    legacy_commands_json,
+                    "pane.split",
+                    "p10",
+                ),
+                (
+                    "headless_no_pane_in_ls",
+                    "t100",
+                    {"spaces": []},
+                    {"space": "sp1", "tab": "tb1", "focused_pane": "p10"},
+                    full_commands_json,
+                    "hc.run",
+                    None,
+                ),
+            ]
+
+            for label, tid, ls_resp, status_resp, cmds_resp, expected_path, expected_pane in cases:
+                with self.subTest(case=label):
+                    recorded_do: list[tuple[str, dict[str, Any]]] = []
+                    recorded_hc_run: list[tuple[str, ...]] = []
+
+                    async def _fake_run_command(
+                        binary: str, *args: str, expect_json: bool = True, timeout: float = 10.0
+                    ):
+                        if binary == "/usr/bin/hc" and args == ("get", tid, "--json"):
+                            return {
+                                "address": tid,
+                                "state": "live",
+                                "cols": 180,
+                                "rows": 50,
+                                "labels": {"herdr.space": "sp1", "herdr.tab": "tb1"},
+                            }
+                        if binary == "/usr/bin/hc" and args == ("get", "t200", "--json"):
+                            return {"address": "t200", "state": "live", "agent": "fast-agent"}
+                        if binary == "/usr/bin/hc" and args[:2] == ("label", "t200"):
+                            return ""
+                        if binary == "/usr/bin/hc" and args[0] == "run":
+                            recorded_hc_run.append(args)
+                            return {"address": "t200"}
+                        if binary == "/usr/bin/herdr-app" and args == ("ls",):
+                            return ls_resp
+                        if binary == "/usr/bin/herdr-app" and args == ("status",):
+                            return status_resp
+                        if binary == "/usr/bin/herdr-app" and args == ("commands",):
+                            return cmds_resp
+                        if binary == "/usr/bin/herdr-app" and args[0] == "do":
+                            cmd_name = args[1]
+                            payload = json.loads(args[2])
+                            recorded_do.append((cmd_name, payload))
+                            if cmd_name == "pane.split":
+                                return {"pane": "p11", "terminal": "t200"}
+                            return ""
+                        raise AssertionError(f"Unexpected command: {binary} {args}")
+
+                    with (
+                        patch.dict(os.environ, {"HC_TERMINAL_ID": tid}),
+                        patch.object(launch, "_hc_binary", return_value="/usr/bin/hc"),
+                        patch.object(launch, "_herdr_app_binary", return_value="/usr/bin/herdr-app"),
+                        patch.object(launch, "_run_command", side_effect=_fake_run_command),
+                    ):
+                        outcome = asyncio.run(launch._open_herdr_pane(card))
+
+                    self.assertEqual(outcome.status, "opened", msg=outcome.message)
+                    self.assertFalse(any(cmd == "terminal.open" for cmd, _ in recorded_do))
+                    if expected_path == "pane.split":
+                        split_calls = [p for c, p in recorded_do if c == "pane.split"]
+                        self.assertEqual(len(split_calls), 1)
+                        self.assertEqual(split_calls[0]["pane"], expected_pane)
+                    else:
+                        self.assertEqual(len(recorded_hc_run), 1)
+                        self.assertIn("--cwd", recorded_hc_run[0])
+                        self.assertIn(str(target_dir), recorded_hc_run[0])
+
+    def test_open_herdr_pane_does_not_retry_after_ambiguous_terminal_open_error(self) -> None:
+        commands_json = json.dumps(
+            [
+                {
+                    "name": "terminal.open",
+                    "args": [{"name": "argv"}, {"name": "folder"}, {"name": "place"}, {"name": "name"}],
+                }
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = Path(tmp) / "workspace"
+            target_dir.mkdir(parents=True, exist_ok=True)
+            card = _make_card(
+                "2611271235-T69Gjc",
+                cwd=str(target_dir),
+                home_dir=str(target_dir / ".fast-agent"),
+                title="Ambiguous failure",
+            )
+
+            for err in (
+                subprocess.TimeoutExpired(cmd=["herdr-app", "do", "terminal.open"], timeout=10.0),
+                RuntimeError("ipc socket closed while waiting for reply"),
+            ):
+                with self.subTest(error=type(err).__name__):
+                    recorded_do: list[str] = []
+                    recorded_hc_run: list[tuple[str, ...]] = []
+
+                    async def _fake_run_command(
+                        binary: str, *args: str, expect_json: bool = True, timeout: float = 10.0
+                    ):
+                        if binary == "/usr/bin/hc" and args == ("get", "t100", "--json"):
+                            return {"address": "t100", "state": "live", "cols": 180, "rows": 50}
+                        if binary == "/usr/bin/hc" and args[0] == "run":
+                            recorded_hc_run.append(args)
+                            return {"address": "t999"}
+                        if binary == "/usr/bin/herdr-app" and args == ("ls",):
+                            return {"spaces": [{"id": "sp1", "machine": None, "tabs": [{"id": "tb1", "terminals": [{"terminal": "t100", "pane": "p10"}]}]}]}
+                        if binary == "/usr/bin/herdr-app" and args == ("status",):
+                            return {"space": "sp1", "tab": "tb1", "focused_pane": "p10"}
+                        if binary == "/usr/bin/herdr-app" and args == ("commands",):
+                            return commands_json
+                        if binary == "/usr/bin/herdr-app" and args[0] == "do":
+                            recorded_do.append(args[1])
+                            if args[1] == "terminal.open":
+                                raise err
+                            return {"pane": "p99", "terminal": "t999"}
+                        raise AssertionError(f"Unexpected command: {binary} {args}")
+
+                    with (
+                        patch.dict(os.environ, {"HC_TERMINAL_ID": "t100"}),
+                        patch.object(launch, "_hc_binary", return_value="/usr/bin/hc"),
+                        patch.object(launch, "_herdr_app_binary", return_value="/usr/bin/herdr-app"),
+                        patch.object(launch, "_run_command", side_effect=_fake_run_command),
+                    ):
+                        outcome = asyncio.run(launch._open_herdr_pane(card))
+
+                    self.assertEqual(outcome.status, "error")
+                    self.assertEqual(recorded_do, ["terminal.open"])
+                    self.assertEqual(recorded_hc_run, [])
+
+    def test_focus_herdr_prefers_direct_terminal_focus_with_legacy_fallback(self) -> None:
+        card = _make_card("2611271235-T69Gjc", cwd="/tmp/project", title="Live session")
+        opt = models.LaunchOption(
+            action="focus_herdr",
+            label="Focus live Herdr pane t200",
+            detail="/tmp/project",
+            terminal_id="t200",
+        )
+
+        # Case 1: Herdr 0.1.18 advertises pane.focus {terminal} -> focus directly without ls
+        recorded_calls: list[tuple[str, ...]] = []
+
+        async def _fake_direct(binary: str, *args: str, expect_json: bool = True, timeout: float = 10.0):
+            recorded_calls.append(args)
+            if args == ("commands",):
+                return json.dumps([{"name": "pane.focus", "args": [{"name": "pane"}, {"name": "terminal"}]}])
+            if args[:2] == ("do", "pane.focus"):
+                self.assertEqual(json.loads(args[2]), {"terminal": "t200"})
+                return ""
+            raise AssertionError(f"Unexpected command: {binary} {args}")
+
+        with (
+            patch.object(launch, "_herdr_app_binary", return_value="/usr/bin/herdr-app"),
+            patch.object(launch, "_run_command", side_effect=_fake_direct),
+        ):
+            outcome = asyncio.run(launch._focus_herdr(opt, card))
+        self.assertEqual(outcome.status, "focused")
+        self.assertEqual(outcome.terminal_id, "t200")
+        self.assertFalse(any(call == ("ls",) for call in recorded_calls))
+
+        # Case 2: Older Herdr without terminal arg on pane.focus -> fall back to ls + pane.focus {pane}
+        legacy_calls: list[tuple[str, ...]] = []
+
+        async def _fake_legacy(binary: str, *args: str, expect_json: bool = True, timeout: float = 10.0):
+            legacy_calls.append(args)
+            if args == ("commands",):
+                return json.dumps([{"name": "pane.focus", "args": [{"name": "pane"}]}])
+            if args == ("ls",):
+                return {"spaces": [{"tabs": [{"terminals": [{"terminal": "t200", "pane": "p20"}]}]}]}
+            if args[:2] == ("do", "pane.focus"):
+                self.assertEqual(json.loads(args[2]), {"pane": "p20"})
+                return ""
+            raise AssertionError(f"Unexpected command: {binary} {args}")
+
+        with (
+            patch.object(launch, "_herdr_app_binary", return_value="/usr/bin/herdr-app"),
+            patch.object(launch, "_run_command", side_effect=_fake_legacy),
+        ):
+            legacy_outcome = asyncio.run(launch._focus_herdr(opt, card))
+        self.assertEqual(legacy_outcome.status, "focused")
+        self.assertIn("p20", legacy_outcome.message)
+        self.assertTrue(any(call == ("ls",) for call in legacy_calls))
 
 
 if __name__ == "__main__":

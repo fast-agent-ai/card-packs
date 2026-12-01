@@ -1,4 +1,4 @@
-"""Interactive ``prompt_toolkit`` session browser for session-atlas.
+"""Interactive ``prompt_toolkit`` session browser for session-finder.
 
 All selection, filtering, scope switching, directory drill-down, and action-menu
 state lives in ``SessionBrowserState`` so it can be unit-tested without a TTY.

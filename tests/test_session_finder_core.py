@@ -1,4 +1,4 @@
-"""Unit tests for session-atlas backend modules (store, scanner, query)."""
+"""Unit tests for session-finder backend modules (store, scanner, query)."""
 
 from __future__ import annotations
 
@@ -18,13 +18,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_DIR = ROOT / "plugins" / "session-atlas"
-PACKAGE_DIR = PLUGIN_DIR / "_session_atlas"
+PLUGIN_DIR = ROOT / "plugins" / "session-finder"
+PACKAGE_DIR = PLUGIN_DIR / "_session_finder"
 
 
 def _load_package() -> None:
     expected_init = (PACKAGE_DIR / "__init__.py").resolve()
-    existing = sys.modules.get("_session_atlas")
+    existing = sys.modules.get("_session_finder")
     existing_file = getattr(existing, "__file__", None)
     if (
         existing is not None
@@ -33,22 +33,22 @@ def _load_package() -> None:
     ):
         return
     spec = importlib.util.spec_from_file_location(
-        "_session_atlas",
+        "_session_finder",
         expected_init,
         submodule_search_locations=[str(PACKAGE_DIR)],
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules["_session_atlas"] = module
+    sys.modules["_session_finder"] = module
     spec.loader.exec_module(module)
 
 
 _load_package()
 
-models = importlib.import_module("_session_atlas.models")
-query_mod = importlib.import_module("_session_atlas.query")
-scanner_mod = importlib.import_module("_session_atlas.scanner")
-store_mod = importlib.import_module("_session_atlas.store")
+models = importlib.import_module("_session_finder.models")
+query_mod = importlib.import_module("_session_finder.query")
+scanner_mod = importlib.import_module("_session_finder.scanner")
+store_mod = importlib.import_module("_session_finder.store")
 
 
 def _write_json(path: Path, payload: object) -> None:
@@ -270,12 +270,12 @@ class ScannerAndStoreTests(unittest.TestCase):
             os.environ,
             {
                 "HOME": str(self.fake_home),
-                "SESSION_ATLAS_DATA_DIR": str(self.tmp_path / "data"),
+                "SESSION_FINDER_DATA_DIR": str(self.tmp_path / "data"),
             },
         )
         self._env_patch.start()
-        self.db_path = self.tmp_path / "data" / "atlas.sqlite3"
-        self.store = store_mod.AtlasStore(self.db_path)
+        self.db_path = self.tmp_path / "data" / "finder.sqlite3"
+        self.store = store_mod.FinderStore(self.db_path)
 
     def tearDown(self) -> None:
         self.store.close()
@@ -381,7 +381,7 @@ class ScannerAndStoreTests(unittest.TestCase):
             session_id="2611301200-v80001",
             cwd="/home/alice/v8-repo",
             repo_root="/home/alice/v8-repo",
-            title="Build Session Atlas",
+            title="Build Session Finder",
             pinned=True,
             messages=[
                 {"role": "user", "content": [{"type": "text", "text": "Build /.well-known/ard.json support"}]},
@@ -997,7 +997,7 @@ class ScannerAndStoreTests(unittest.TestCase):
         conn.close()
 
         with self.assertRaises(store_mod.IncompatibleIndexError):
-            store_mod.AtlasStore(self.db_path, read_only=True)
+            store_mod.FinderStore(self.db_path, read_only=True)
 
         # Read-only failure must NOT have mutated schema_version
         conn = sqlite3.connect(str(self.db_path))
@@ -1005,7 +1005,7 @@ class ScannerAndStoreTests(unittest.TestCase):
         conn.close()
         self.assertEqual(row_ro[0], "1")
 
-        with store_mod.AtlasStore(self.db_path) as rebuilt:
+        with store_mod.FinderStore(self.db_path) as rebuilt:
             row = rebuilt._conn.execute(
                 "SELECT value FROM meta WHERE key = 'schema_version'"
             ).fetchone()

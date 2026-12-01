@@ -1,4 +1,4 @@
-"""Session Atlas plugin for fast-agent.
+"""Session Finder plugin for fast-agent.
 
 Cross-directory session discovery, full-text search, directory activity overview,
 grounded natural-language ``/sessions ask`` reranking, and smart resume/Herdr launch.
@@ -34,12 +34,12 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 _PLUGIN_DIR = Path(__file__).resolve().parent
-_PACKAGE_DIR = _PLUGIN_DIR / "_session_atlas"
-_PACKAGE_NAME = "_session_atlas"
+_PACKAGE_DIR = _PLUGIN_DIR / "_session_finder"
+_PACKAGE_NAME = "_session_finder"
 
 
 def _ensure_package() -> None:
-    """Register the sibling ``_session_atlas`` package without mutating ``sys.path``."""
+    """Register the sibling ``_session_finder`` package without mutating ``sys.path``."""
     existing = sys.modules.get(_PACKAGE_NAME)
     existing_file = getattr(existing, "__file__", None)
     expected_init = (_PACKAGE_DIR / "__init__.py").resolve()
@@ -139,7 +139,7 @@ def _completion_item(value: str, *, display: str | None = None, detail: str | No
 
 
 def _plugin_tools_supported() -> bool:
-    if not (_PLUGIN_DIR / "atlas_tools.py").is_file():
+    if not (_PLUGIN_DIR / "finder_tools.py").is_file():
         return False
     try:
         import fast_agent.plugins.models as plugin_models
@@ -248,7 +248,7 @@ def _fast_bootstrap_homes(
             )
             updated += stats.sessions_updated
         except Exception:
-            _LOGGER.debug("session-atlas fast scan failed for %s", resolved, exc_info=True)
+            _LOGGER.debug("session-finder fast scan failed for %s", resolved, exc_info=True)
     return updated
 
 
@@ -292,7 +292,7 @@ async def _ensure_bootstrapped(
     exclude_globs = config.get("exclude_globs", ())
     excludes = tuple(str(g) for g in exclude_globs) if isinstance(exclude_globs, (list, tuple)) else ()
 
-    with _rich_status_ctx("Session Atlas: indexing workspaces on first run…", enabled=is_tui):
+    with _rich_status_ctx("Session Finder: indexing workspaces on first run…", enabled=is_tui):
         await asyncio.to_thread(
             scanner.sweep_roots,
             store,
@@ -519,7 +519,7 @@ async def _run_interactive_browser(
 
     def _refresh_homes_in_thread() -> int:
         updated = 0
-        with store_mod.AtlasStore(db_path) as bg_store:
+        with store_mod.FinderStore(db_path) as bg_store:
             homes = bg_store.list_homes(include_hidden=False, oldest_first=True)
             for home_rec in homes[:30]:
                 if stop_event.is_set():
@@ -723,7 +723,7 @@ async def _handle_ask(
                     max_iterations=1,
                 )
             except Exception:
-                _LOGGER.debug("session-atlas ask RequestParams unavailable", exc_info=True)
+                _LOGGER.debug("session-finder ask RequestParams unavailable", exc_info=True)
                 req_params = None
 
             if req_params is not None:
@@ -744,7 +744,7 @@ async def _handle_ask(
                     else:
                         response_text = str(raw_resp)
                 except Exception:
-                    _LOGGER.debug("session-atlas ask LLM rerank failed", exc_info=True)
+                    _LOGGER.debug("session-finder ask LLM rerank failed", exc_info=True)
                     response_text = ""
 
         parsed_items = _extract_json_array(response_text)
@@ -821,7 +821,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
         status: Any = None
         if db_path.is_file():
             try:
-                with store_mod.AtlasStore(db_path, read_only=True) as store:
+                with store_mod.FinderStore(db_path, read_only=True) as store:
                     status = store.status()
             except (OSError, sqlite3.Error, store_mod.IncompatibleIndexError):
                 status = None
@@ -885,21 +885,21 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
             store_cm: Any = None
             if db_path.is_file():
                 try:
-                    store_cm = store_mod.AtlasStore(db_path, read_only=True)
+                    store_cm = store_mod.FinderStore(db_path, read_only=True)
                 except (OSError, sqlite3.Error, store_mod.IncompatibleIndexError):
                     store_cm = None
             if store_cm is None:
-                store_cm = store_mod.AtlasStore(":memory:")
+                store_cm = store_mod.FinderStore(":memory:")
         else:
-            store_cm = store_mod.AtlasStore(db_path)
+            store_cm = store_mod.FinderStore(db_path)
         with store_cm as store:
             with _rich_status_ctx(
-                "Session Atlas: sweeping workspaces…", enabled=is_tui and not plain
+                "Session Finder: sweeping workspaces…", enabled=is_tui and not plain
             ) as status_ui:
                 def _on_progress(prog: Any) -> None:
                     if status_ui is not None and hasattr(status_ui, "update"):
                         status_ui.update(
-                            f"Session Atlas: sweeping… {prog.dirs_visited} dirs · "
+                            f"Session Finder: sweeping… {prog.dirs_visited} dirs · "
                             f"{prog.homes_found} homes · {prog.sessions_scanned} sessions"
                         )
 
@@ -920,7 +920,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
         card = render.render_sweep_card(stats, color=is_tui and not plain)
         return _action_result(message=card)
 
-    with store_mod.AtlasStore(db_path) as store:
+    with store_mod.FinderStore(db_path) as store:
         await _ensure_bootstrapped(
             store,
             config=config,
@@ -1186,7 +1186,7 @@ def _complete_sessions_sync(
 
         if db_path.is_file():
             try:
-                with store_mod.AtlasStore(db_path) as store:
+                with store_mod.FinderStore(db_path) as store:
                     for short_dir in store.distinct_short_dirs():
                         _add(f"@{short_dir}", "Filter by workspace")
             except Exception:
@@ -1207,7 +1207,7 @@ def _complete_sessions_sync(
 
     if first in ("show", "open") and db_path.is_file():
         try:
-            with store_mod.AtlasStore(db_path) as store:
+            with store_mod.FinderStore(db_path) as store:
                 hits = store.search(models.ParsedQuery(raw=""), limit=15)
                 for hit in hits:
                     c = hit.card
@@ -1227,7 +1227,7 @@ def _complete_sessions_sync(
 
     if first in ("hide", "unhide") and db_path.is_file():
         try:
-            with store_mod.AtlasStore(db_path) as store:
+            with store_mod.FinderStore(db_path) as store:
                 for home_rec in store.list_homes(include_hidden=True):
                     label = models.short_directory_label(home_rec.workspace_dir or home_rec.home_dir)
                     _add(label, models.collapse_home(home_rec.workspace_dir or home_rec.home_dir))
@@ -1237,7 +1237,7 @@ def _complete_sessions_sync(
 
     if current.startswith("@") and db_path.is_file():
         try:
-            with store_mod.AtlasStore(db_path) as store:
+            with store_mod.FinderStore(db_path) as store:
                 for short_dir in store.distinct_short_dirs():
                     _add(f"@{short_dir}", "Filter by workspace")
         except Exception:
@@ -1300,7 +1300,7 @@ async def on_post_user_turn(ctx: PluginPostUserTurnContext) -> None:
             return
 
         def _index() -> None:
-            with store_mod.AtlasStore(db_path) as store:
+            with store_mod.FinderStore(db_path) as store:
                 scanner.index_single_session(
                     store,
                     session_dir,
@@ -1311,12 +1311,12 @@ async def on_post_user_turn(ctx: PluginPostUserTurnContext) -> None:
 
         await asyncio.to_thread(_index)
     except Exception:
-        _LOGGER.debug("session-atlas post_user_turn indexing failed", exc_info=True)
+        _LOGGER.debug("session-finder post_user_turn indexing failed", exc_info=True)
     return None
 
 
 async def _cli_main(argv: list[str]) -> int:
-    """Standalone CLI entrypoint: ``python3 session_atlas.py [query | sweep | dirs | status]``."""
+    """Standalone CLI entrypoint: ``python3 session_finder.py [query | sweep | dirs | status]``."""
     from types import SimpleNamespace
 
     is_tty = sys.stdout.isatty() and sys.stdin.isatty()

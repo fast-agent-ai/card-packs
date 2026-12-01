@@ -13,7 +13,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from .models import (
     EnterActionMode,
@@ -553,19 +553,38 @@ async def _run_command(
     return _decode_json_output(command, result)
 
 
-def _find_pane_for_terminal(ls_payload: dict[str, Any], terminal_id: str) -> str | None:
+class _HerdrPaneContext(NamedTuple):
+    pane_id: str
+    space_id: str | None
+    tab_id: str | None
+    machine: str | None
+
+
+def _find_pane_context(
+    ls_payload: dict[str, Any], terminal_id: str
+) -> _HerdrPaneContext | None:
     spaces = ls_payload.get("spaces")
     if not isinstance(spaces, list):
         return None
     for space in spaces:
         if not isinstance(space, dict):
             continue
+        raw_space_id = space.get("id")
+        space_id = raw_space_id if isinstance(raw_space_id, str) and raw_space_id else None
+        raw_machine = space.get("machine")
+        machine = (
+            raw_machine.strip()
+            if isinstance(raw_machine, str) and raw_machine.strip()
+            else None
+        )
         tabs = space.get("tabs")
         if not isinstance(tabs, list):
             continue
         for tab in tabs:
             if not isinstance(tab, dict):
                 continue
+            raw_tab_id = tab.get("id")
+            tab_id = raw_tab_id if isinstance(raw_tab_id, str) and raw_tab_id else None
             terminals = tab.get("terminals")
             if not isinstance(terminals, list):
                 continue
@@ -575,7 +594,85 @@ def _find_pane_for_terminal(ls_payload: dict[str, Any], terminal_id: str) -> str
                 if entry.get("terminal") == terminal_id:
                     pane = entry.get("pane")
                     if isinstance(pane, str) and pane:
-                        return pane
+                        return _HerdrPaneContext(
+                            pane_id=pane,
+                            space_id=space_id,
+                            tab_id=tab_id,
+                            machine=machine,
+                        )
+    return None
+
+
+def _find_pane_for_terminal(ls_payload: dict[str, Any], terminal_id: str) -> str | None:
+    ctx = _find_pane_context(ls_payload, terminal_id)
+    return ctx.pane_id if ctx is not None else None
+
+
+def _is_local_herdr_context(terminal_id: str, pane_ctx: _HerdrPaneContext) -> bool:
+    """Return True when ``terminal_id`` and its pane live on the local Herdr machine."""
+    if pane_ctx.machine:
+        return False
+    if "/" in terminal_id or "/" in pane_ctx.pane_id:
+        return False
+    if pane_ctx.space_id and "/" in pane_ctx.space_id:
+        return False
+    return not (pane_ctx.tab_id and "/" in pane_ctx.tab_id)
+
+
+def _is_origin_focused_model_pane(
+    status_payload: Any, pane_ctx: _HerdrPaneContext
+) -> bool:
+    """Return True when ``pane_ctx`` is the app's currently focused model pane."""
+    if not isinstance(status_payload, dict):
+        return False
+    focused_pane = status_payload.get("focused_pane")
+    if not isinstance(focused_pane, str) or focused_pane != pane_ctx.pane_id:
+        return False
+    status_space = status_payload.get("space")
+    if (
+        pane_ctx.space_id
+        and isinstance(status_space, str)
+        and status_space
+        and status_space != pane_ctx.space_id
+    ):
+        return False
+    status_tab = status_payload.get("tab")
+    return not (
+        pane_ctx.tab_id
+        and isinstance(status_tab, str)
+        and status_tab
+        and status_tab != pane_ctx.tab_id
+    )
+
+
+async def _probe_herdr_command_args(
+    herdr_app: str, command_name: str
+) -> set[str] | None:
+    """Return the advertised argument names for ``command_name``, or None if unavailable."""
+    try:
+        raw = await _run_command(herdr_app, "commands", expect_json=False)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired, TypeError):
+        return None
+    if isinstance(raw, str):
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+    else:
+        payload = raw
+    if not isinstance(payload, list):
+        return None
+    for entry in payload:
+        if not isinstance(entry, dict) or entry.get("name") != command_name:
+            continue
+        args = entry.get("args")
+        if not isinstance(args, list):
+            return set()
+        return {
+            arg["name"]
+            for arg in args
+            if isinstance(arg, dict) and isinstance(arg.get("name"), str) and arg["name"]
+        }
     return None
 
 
@@ -639,6 +736,24 @@ async def _focus_herdr(option: LaunchOption, card: SessionCard) -> LaunchOutcome
 
     herdr_app = _herdr_app_binary()
     if herdr_app is not None:
+        focus_args = await _probe_herdr_command_args(herdr_app, "pane.focus")
+        if focus_args is not None and "terminal" in focus_args:
+            try:
+                await _run_command(
+                    herdr_app,
+                    "do",
+                    "pane.focus",
+                    json.dumps({"terminal": tid}),
+                    expect_json=False,
+                )
+                return LaunchOutcome(
+                    action="focus_herdr",
+                    status="focused",
+                    message=f"Focused live Herdr terminal {tid} for {card.session_id}.",
+                    terminal_id=tid,
+                )
+            except (RuntimeError, OSError, subprocess.TimeoutExpired, TypeError):
+                pass
         try:
             ls_payload = await _run_command(herdr_app, "ls")
             if isinstance(ls_payload, dict):
@@ -722,14 +837,14 @@ async def _open_herdr_pane(
 
     direction = _auto_direction(current_record) if direction_str == "auto" else direction_str
     herdr_app = _herdr_app_binary()
-    current_pane_id: str | None = None
+    current_pane_ctx: _HerdrPaneContext | None = None
     if herdr_app is not None:
         try:
             ls_payload = await _run_command(herdr_app, "ls")
             if isinstance(ls_payload, dict):
-                current_pane_id = _find_pane_for_terminal(ls_payload, current_tid)
+                current_pane_ctx = _find_pane_context(ls_payload, current_tid)
         except (RuntimeError, OSError, subprocess.TimeoutExpired, TypeError):
-            current_pane_id = None
+            current_pane_ctx = None
 
     cwd = card.effective_cwd or str(Path.cwd())
     if not Path(cwd).is_dir():
@@ -743,30 +858,66 @@ async def _open_herdr_pane(
             ),
             command=shell_cmd,
         )
+
+    use_native_open = False
+    open_args: set[str] | None = None
+    if (
+        herdr_app is not None
+        and current_pane_ctx is not None
+        and _is_local_herdr_context(current_tid, current_pane_ctx)
+    ):
+        open_args = await _probe_herdr_command_args(herdr_app, "terminal.open")
+        if open_args is not None and {"folder", "argv", "place"}.issubset(open_args):
+            try:
+                status_payload = await _run_command(herdr_app, "status")
+            except (RuntimeError, OSError, subprocess.TimeoutExpired, TypeError):
+                status_payload = None
+            use_native_open = _is_origin_focused_model_pane(status_payload, current_pane_ctx)
+
     new_pane_id: str | None = None
     new_tid: str | None = None
     warnings: list[str] = []
 
     try:
-        if herdr_app is not None and current_pane_id is not None:
-            split_argv = _pane_split_argv(argv, cwd)
-            split_payload = json.dumps(
-                {
-                    "direction": direction,
-                    "pane": current_pane_id,
-                    "argv": split_argv,
+        if herdr_app is not None and current_pane_ctx is not None:
+            title = card.display_title[:60]
+            if use_native_open:
+                open_payload: dict[str, Any] = {
+                    "folder": cwd,
+                    "argv": argv,
+                    "place": direction,
                 }
-            )
-            split = await _run_command(herdr_app, "do", "pane.split", split_payload)
-            assert isinstance(split, dict)
-            raw_pane = split.get("pane")
-            raw_tid = split.get("terminal")
-            if not isinstance(raw_pane, str) or not raw_pane:
-                raise RuntimeError("herdr-app pane.split did not return a pane ID")
-            if not isinstance(raw_tid, str) or not raw_tid:
-                raise RuntimeError("herdr-app pane.split did not return a terminal ID")
-            new_pane_id = raw_pane
-            new_tid = raw_tid
+                if title and open_args is not None and "name" in open_args:
+                    open_payload["name"] = title
+                opened = await _run_command(
+                    herdr_app, "do", "terminal.open", json.dumps(open_payload)
+                )
+                assert isinstance(opened, dict)
+                raw_tid = opened.get("terminal")
+                if not isinstance(raw_tid, str) or not raw_tid:
+                    raise RuntimeError("herdr-app terminal.open did not return a terminal ID")
+                raw_pane = opened.get("pane")
+                new_pane_id = raw_pane if isinstance(raw_pane, str) and raw_pane else None
+                new_tid = raw_tid
+            else:
+                split_argv = _pane_split_argv(argv, cwd)
+                split_payload = json.dumps(
+                    {
+                        "direction": direction,
+                        "pane": current_pane_ctx.pane_id,
+                        "argv": split_argv,
+                    }
+                )
+                split = await _run_command(herdr_app, "do", "pane.split", split_payload)
+                assert isinstance(split, dict)
+                raw_pane = split.get("pane")
+                raw_tid = split.get("terminal")
+                if not isinstance(raw_pane, str) or not raw_pane:
+                    raise RuntimeError("herdr-app pane.split did not return a pane ID")
+                if not isinstance(raw_tid, str) or not raw_tid:
+                    raise RuntimeError("herdr-app pane.split did not return a terminal ID")
+                new_pane_id = raw_pane
+                new_tid = raw_tid
 
             try:
                 await _run_command(
@@ -775,8 +926,7 @@ async def _open_herdr_pane(
             except (RuntimeError, OSError, subprocess.TimeoutExpired, TypeError) as exc:
                 warnings.append(f"label: {exc}")
 
-            title = card.display_title[:60]
-            if title:
+            if new_pane_id and title:
                 try:
                     await _run_command(
                         herdr_app,
@@ -991,7 +1141,7 @@ def toggle_session_pin(
     store: Any = None,
     active_session_manager: Any = None,
 ) -> tuple[bool, str]:
-    """Persist a session's pinned state through the host SessionManager and AtlasStore."""
+    """Persist a session's pinned state through the host SessionManager and FinderStore."""
     sdir = Path(card.session_dir)
     if card.state == "pruned" or not sdir.is_dir():
         return False, "Pruned session — directory no longer exists on disk."
@@ -1030,7 +1180,7 @@ def toggle_session_pin(
                 cwd=ws_cwd,
                 home_override=Path(card.home_dir),
                 respect_env_override=False,
-                surface="session-atlas",
+                surface="session-finder",
             )
         except Exception as exc:
             return False, f"Failed to open session store: {exc}"
@@ -1065,7 +1215,7 @@ def delete_or_prune_session(
     current_home: str | None = None,
     current_session_id: str | None = None,
 ) -> Literal["deleted", "purged", "busy", "pinned", "error"]:
-    """Delete a canonical session via host SessionManager, or purge a pruned ghost from AtlasStore."""
+    """Delete a canonical session via host SessionManager, or purge a pruned ghost from FinderStore."""
     if (
         current_home
         and current_session_id
@@ -1092,7 +1242,7 @@ def delete_or_prune_session(
             cwd=ws_cwd,
             home_override=Path(card.home_dir),
             respect_env_override=False,
-            surface="session-atlas",
+            surface="session-finder",
         )
     except Exception:
         return "error"

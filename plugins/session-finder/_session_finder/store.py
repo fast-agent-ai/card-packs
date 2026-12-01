@@ -1,4 +1,4 @@
-"""SQLite WAL + FTS5 persistent store for session-atlas."""
+"""SQLite WAL + FTS5 persistent store for session-finder."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from .query import filter_stopwords, matches_card_instant
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
 
-DB_FILENAME = "atlas.sqlite3"
+DB_FILENAME = "finder.sqlite3"
 _MS_PER_DAY = 86_400_000
 _SAFE_FTS_PIECE_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
@@ -190,24 +190,24 @@ def _safe_chmod(path: Path, mode: int) -> None:
 
 
 def resolve_data_dir(config: Mapping[str, object] | None = None) -> Path:
-    """Resolve the session-atlas data directory."""
+    """Resolve the session-finder data directory."""
     if config is not None:
         raw = config.get("data_dir")
         if isinstance(raw, str) and raw.strip():
             return Path(raw.strip()).expanduser()
-    env_dir = os.environ.get("SESSION_ATLAS_DATA_DIR", "").strip()
+    env_dir = os.environ.get("SESSION_FINDER_DATA_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser()
-    return Path.home() / ".fast-agent" / "session-atlas"
+    return Path.home() / ".fast-agent" / "session-finder"
 
 
 def resolve_db_path(config: Mapping[str, object] | None = None) -> Path:
-    """Resolve the session-atlas SQLite database file path."""
+    """Resolve the session-finder SQLite database file path."""
     if config is not None:
         raw = config.get("db_path")
         if isinstance(raw, str) and raw.strip():
             return Path(raw.strip()).expanduser()
-    env_path = os.environ.get("SESSION_ATLAS_DB_PATH", "").strip()
+    env_path = os.environ.get("SESSION_FINDER_DB_PATH", "").strip()
     if env_path:
         return Path(env_path).expanduser()
     return resolve_data_dir(config) / DB_FILENAME
@@ -338,7 +338,7 @@ class IncompatibleIndexError(RuntimeError):
     """Raised when opening an incompatible or uninitialized index in read-only mode."""
 
 
-class AtlasStore:
+class FinderStore:
     """SQLite WAL + FTS5 index of fast-agent sessions across workspaces."""
 
     def __init__(self, db_path: Path | str, *, read_only: bool = False) -> None:
@@ -873,6 +873,35 @@ class AtlasStore:
             if len(rows) > 1:
                 return None
         return None
+
+    def local_live_candidates(
+        self,
+        terminal_ids: Collection[str],
+        session_ids: Collection[str],
+    ) -> list[SessionCard]:
+        """Find cards worth checking against a local core snapshot, before search filters."""
+        filters: list[str] = []
+        params = [DEFAULT_MACHINE]
+        if terminal_ids:
+            marks = ",".join("?" for _ in terminal_ids)
+            filters.append(f"(s.terminal_active = 1 AND s.terminal_id IN ({marks}))")
+            params.extend(terminal_ids)
+        if session_ids:
+            marks = ",".join("?" for _ in session_ids)
+            filters.append(f"s.session_id IN ({marks})")
+            params.extend(session_ids)
+        if not filters:
+            return []
+        rows = self._conn.execute(
+            f"""
+            SELECT {_SELECT_SESSION_COLS}, s.worker_count
+            FROM sessions s
+            WHERE s.machine = ? AND s.state = 'present' AND ({' OR '.join(filters)})
+            ORDER BY s.last_activity_ms DESC, s.uid
+            """,
+            params,
+        ).fetchall()
+        return [_row_to_card(row) for row in rows]
 
     def get_children(self, parent_uid: str) -> list[SessionCard]:
         rows = self._conn.execute(

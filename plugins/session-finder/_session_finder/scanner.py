@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     import threading
     from collections.abc import Callable, Mapping, Sequence
 
-    from .store import AtlasStore
+    from .store import FinderStore
 
 PRUNED_DIRS: frozenset[str] = frozenset(
     {
@@ -803,7 +803,7 @@ def parse_session_dir(
 
 
 def index_single_session(
-    store: AtlasStore,
+    store: FinderStore,
     session_dir: Path,
     *,
     home_dir: Path | None = None,
@@ -847,7 +847,7 @@ def _read_session_id_fast(session_dir: Path) -> str:
 
 
 def scan_home(
-    store: AtlasStore,
+    store: FinderStore,
     home_dir: Path,
     *,
     workspace_dir: Path | None = None,
@@ -1000,7 +1000,7 @@ def _matches_exclude(path: Path, exclude_globs: Sequence[str]) -> bool:
 
 
 def sweep_roots(
-    store: AtlasStore,
+    store: FinderStore,
     roots: Sequence[Path | str],
     *,
     max_depth: int | None = 6,

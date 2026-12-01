@@ -1,4 +1,4 @@
-# Session Atlas (`session-atlas`)
+# Session Finder (`session-finder`)
 
 Cross-directory session discovery, full-text search, directory activity overview, grounded natural-language search (`/sessions ask`), and smart resume/Herdr pane launching for `fast-agent`.
 
@@ -21,7 +21,7 @@ Cross-directory session discovery, full-text search, directory activity overview
 Install from the `card-packs` registry:
 
 ```bash
-fast-agent plugins add session-atlas
+fast-agent plugins add session-finder
 ```
 
 Or enable it in `fast-agent.yaml`:
@@ -29,8 +29,67 @@ Or enable it in `fast-agent.yaml`:
 ```yaml
 plugins:
   enabled:
-    - session-atlas
+    - session-finder
 ```
+
+### Herdr App picker
+
+The optional native picker works from anywhere in Herdr App, including a plain
+shell. It uses the same local index as `/sessions`; it does not run an LLM or
+index your files. Run `/sessions` or `/sessions sweep` in fast-agent first if
+the index hasn't been created yet.
+
+With Session Finder 0.4.0 installed globally and Herdr App 0.1.18 or newer,
+copy the bundled mod into your app home (this will not replace an existing mod):
+
+```bash
+finder="$HOME/.fast-agent/plugins/session-finder"
+mods="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods"
+mkdir -p "$mods"
+test ! -e "$mods/session-finder" && cp -R "$finder/herdr-mod/session-finder" "$mods/"
+herdr-app check "$mods/session-finder"
+```
+
+Open **Session Finder** from the command palette, or run
+`herdr-app do mod.open --name session-finder`. To give it a global shortcut,
+add an unused key in the `global` section of your Herdr `keys.json`, for example
+`"ctrl-shift-j": "mod.open:session-finder"`. No layout change is needed.
+
+Use **↑/↓** to select, **Enter** for the primary action, **Ctrl+Enter** for a
+background tab when available, or **Alt+T** to cycle All, Here, and Live. The
+picker jumps to a live session or resumes a stopped one in a named tab in a
+matching space on the selected machine. If there's no matching space, it
+offers a new named space on that machine.
+
+Rows show indexed **user turns** and **recorded tool calls**, or usage
+tokens when the tool count is unknown. The preview shows all three when
+available. `≥` means the index only kept the counts for the busiest tools, so
+the true number may be higher. Usage tokens are not transcript size.
+
+#### Browse another Herdr machine
+
+The machine control defaults to the machine of the focused space. Use it or
+**Alt+M** to switch between ready machines. The picker browses one machine at
+a time, and **Here** only searches the focused folder when it
+belongs to the selected machine. A remote machine must be registered with
+Herdr and have a ready layout in Herdr App. Disconnected, loading or unknown
+machines cannot be searched or used to resume sessions. The mod does not
+register machines, open a separate SSH connection, or fall back to launching
+locally.
+
+Install Session Finder 0.4.0 or newer globally on each remote you want to browse,
+with `python3` on its Herdr PATH. Run `/sessions` or `/sessions sweep` on that
+machine if it doesn't have an index yet. Only your viewing machine needs the
+Herdr mod. The remote bridge queries SQLite on the remote machine and returns
+matching metadata and bounded snippets over the existing Herdr connection;
+the index itself is not copied or synchronized.
+
+For a source checkout or custom local fast-agent plugin directory, set
+`bridgePath` in the copied mod's `settings.js` to an absolute path to
+`finder_bridge.py`. For remotes the bridge is found under the remote machine's
+`FAST_AGENT_HOME`, or its `~/.fast-agent` by default.
+Keep using `/sessions` for grounded `ask`, resuming in the current fast-agent
+prompt, and index maintenance.
 
 ## Slash Command Usage
 
@@ -79,13 +138,13 @@ Type directly in the browser or pass inline tokens to `/sessions`:
 
 ## Configuration
 
-Optional settings under `plugins.config.session-atlas` in `fast-agent.config.yaml`:
+Optional settings under `plugins.config.session-finder` in `fast-agent.config.yaml`:
 
 ```yaml
 plugins:
   config:
-    session-atlas:
-      data_dir: ~/.fast-agent/session-atlas
+    session-finder:
+      data_dir: ~/.fast-agent/session-finder
       sweep_roots:
         - ~/source
         - ~/reference
@@ -105,14 +164,14 @@ plugins:
 You can also browse or query your index directly from a shell:
 
 ```sh
-python3 ~/.fast-agent/plugins/session-atlas/session_atlas.py
-python3 ~/.fast-agent/plugins/session-atlas/session_atlas.py dirs 30d
-python3 ~/.fast-agent/plugins/session-atlas/session_atlas.py sweep ~/source
+python3 ~/.fast-agent/plugins/session-finder/session_finder.py
+python3 ~/.fast-agent/plugins/session-finder/session_finder.py dirs 30d
+python3 ~/.fast-agent/plugins/session-finder/session_finder.py sweep ~/source
 ```
 
 ## Privacy & Storage
 
-- All indexing, browsing, FTS5 search, `/sessions dirs`, `/sessions show`, and `/sessions ask --fast` run strictly locally against `~/.fast-agent/session-atlas/atlas.sqlite3` (SQLite WAL mode).
+- All indexing, browsing, FTS5 search, `/sessions dirs`, `/sessions show`, and `/sessions ask --fast` run strictly locally against `~/.fast-agent/session-finder/finder.sqlite3` (SQLite WAL mode).
 - Running `/sessions ask <question>` (without `--fast`) sends bounded metadata/snippet summaries of the top candidate sessions to your active LLM provider for reranking (in an ephemeral, tool-less call with candidates fenced as untrusted data).
 - The data directory is created with `0700` permissions and the SQLite database file with `0600` permissions.
 - Pruned sessions retain searchable metadata tombstones marked `⊘ pruned`.

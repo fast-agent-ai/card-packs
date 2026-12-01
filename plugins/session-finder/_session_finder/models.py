@@ -1,4 +1,4 @@
-"""Data models and shared contracts for session-atlas."""
+"""Data models and shared contracts for session-finder."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-PLUGIN_NAME = "session-atlas"
-PLUGIN_VERSION = "0.2.1"
+PLUGIN_NAME = "session-finder"
+PLUGIN_VERSION = "0.4.0"
 SCHEMA_VERSION = 2
 DEFAULT_MACHINE = "local"
 

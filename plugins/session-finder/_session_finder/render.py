@@ -1,4 +1,4 @@
-"""Rich 16-color ANSI cards and Markdown renderers for session-atlas."""
+"""Rich 16-color ANSI cards and Markdown renderers for session-finder."""
 
 from __future__ import annotations
 
@@ -163,7 +163,7 @@ def render_dirs_card(
                 "Run `/sessions sweep` to index `.fast-agent` workspaces.",
                 style="bright_black",
             ),
-            title=Text(f"Session Atlas · Directories ({window_label})", style="bold bright_cyan"),
+            title=Text(f"Session Finder · Directories ({window_label})", style="bold bright_cyan"),
             border_style="cyan",
             box=box.ROUNDED,
             width=min(width, 100),
@@ -221,7 +221,7 @@ def render_dirs_card(
     )
     panel = Panel(
         table,
-        title=Text(f"Session Atlas · Directories ({window_label})", style="bold bright_cyan"),
+        title=Text(f"Session Finder · Directories ({window_label})", style="bold bright_cyan"),
         subtitle=subtitle,
         border_style="cyan",
         box=box.ROUNDED,
@@ -377,7 +377,7 @@ def render_sweep_card(
     mode_tag = " (DRY RUN)" if stats.dry_run else ""
     panel = Panel(
         grid,
-        title=f"[bold bright_cyan]Session Atlas · Sweep Complete{mode_tag}[/bold bright_cyan]",
+        title=f"[bold bright_cyan]Session Finder · Sweep Complete{mode_tag}[/bold bright_cyan]",
         border_style="yellow" if stats.dry_run else "green",
         box=box.ROUNDED,
         width=width,
@@ -419,7 +419,7 @@ def render_status_card(
 
     panel = Panel(
         grid,
-        title="[bold bright_cyan]Session Atlas · Index Status[/bold bright_cyan]",
+        title="[bold bright_cyan]Session Finder · Index Status[/bold bright_cyan]",
         border_style="cyan",
         box=box.ROUNDED,
         width=width,
@@ -450,7 +450,7 @@ def render_sessions_markdown(
     current_home: str | None = None,
 ) -> str:
     """Render search hits as concise Markdown for non-TUI clients."""
-    header = "### Session Atlas"
+    header = "### Session Finder"
     if parsed.interpretation:
         header += f" — _{parsed.interpretation}_"
 
