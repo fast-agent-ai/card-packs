@@ -321,7 +321,16 @@ def render_session_detail_card(
         if len(children) > 6:
             body.append(f"  … and {len(children) - 6} more\n", style="bright_black")
 
-    if resume_cmd and card.state != "pruned":
+    is_non_resumable = card.parent_uid is not None or not card.resumable
+    if is_non_resumable and card.state != "pruned":
+        body.append("\nResume\n", style="bold bright_cyan")
+        parent_note = ""
+        if card.parent_uid:
+            parts = card.parent_uid.split(":", 2)
+            if len(parts) == 3 and parts[2]:
+                parent_note = f" (parent: {parts[2]})"
+        body.append(f"non-resumable child session{parent_note}", style="yellow")
+    elif resume_cmd and card.state != "pruned":
         body.append("\nResume\n", style="bold bright_cyan")
         body.append(resume_cmd, style="green")
 
@@ -477,8 +486,14 @@ def render_sessions_markdown(
         lines.append(
             f"{idx}. **{title}** — `{card.short_dir}` · {age} · {card.user_turns}t{badge_str}  "
         )
-        cmd_hint = f"`/resume {card.session_id}`" if same else f"`/sessions open {card.session_id}`"
-        detail = f"   ID: `{card.session_id}` · Open: {cmd_hint}"
+        if card.parent_uid is not None or not card.resumable:
+            detail = (
+                f"   ID: `{card.session_id}` · _non-resumable child session_ · "
+                f"Inspect: `/sessions show {card.session_id}`"
+            )
+        else:
+            cmd_hint = f"`/resume {card.session_id}`" if same else f"`/sessions open {card.session_id}`"
+            detail = f"   ID: `{card.session_id}` · Open: {cmd_hint}"
         if hit.snippet:
             clean_snip = _format_markdown_snippet(hit.snippet)
             detail += f"\n   > {clean_snip}"
@@ -510,12 +525,18 @@ def render_ask_markdown(
         same = _same_path(card.home_dir, current_home)
         age = format_age(card.last_activity_ms, now_ms=now_ms)
         title = _truncate(card.display_title, 72)
-        open_cmd = f"/resume {card.session_id}" if same else f"/sessions open {card.session_id}"
         lines.append(
             f"{idx}. **{title}** (`{score}%`) — `{card.pretty_path}` · {age} · {card.user_turns}t"
         )
         if reason:
             lines.append(f"   {reason}")
-        lines.append(f"   ID: `{card.session_id}` · Open: `{open_cmd}`")
+        if card.parent_uid is not None or not card.resumable:
+            lines.append(
+                f"   ID: `{card.session_id}` · _non-resumable child session_ · "
+                f"Inspect: `/sessions show {card.session_id}`"
+            )
+        else:
+            open_cmd = f"/resume {card.session_id}" if same else f"/sessions open {card.session_id}"
+            lines.append(f"   ID: `{card.session_id}` · Open: `{open_cmd}`")
 
     return "\n".join(lines)

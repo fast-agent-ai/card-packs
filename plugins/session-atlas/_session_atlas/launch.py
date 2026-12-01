@@ -13,7 +13,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from .models import (
     EnterActionMode,
@@ -297,10 +297,12 @@ def probe_live_sessions(
     result: dict[str, LiveTerminalInfo] = {}
     claimed_tids: set[str] = set()
 
-    # Pass 1: explicit session=<id> label matches
+    # Pass 1: explicit session=<id> label matches (require active lock when .locks exists)
     for card in cards:
         info = by_session_id.get(card.session_id)
         if info is not None and info.terminal_id not in claimed_tids:
+            if card.home_dir in homes_with_locks and card.session_id not in owned_locks:
+                continue
             result[card.uid] = info
             claimed_tids.add(info.terminal_id)
 
@@ -354,6 +356,7 @@ def plan_actions(
 
     is_current = bool(current_session_id and card.session_id == current_session_id and same_home)
     is_pruned = card.state == "pruned"
+    is_non_resumable = card.parent_uid is not None or not card.resumable
 
     if is_current:
         _add(
@@ -369,6 +372,20 @@ def plan_actions(
                 action="show_summary",
                 label="Show archived summary (session files pruned)",
                 detail=pretty,
+            )
+        )
+    elif is_non_resumable:
+        parent_sid = ""
+        if card.parent_uid:
+            parts = card.parent_uid.split(":", 2)
+            if len(parts) == 3 and parts[2]:
+                parent_sid = parts[2]
+        detail = f"Parent: {parent_sid} · {pretty}" if parent_sid else pretty
+        _add(
+            LaunchOption(
+                action="show_summary",
+                label="Inspect child/worker session summary (non-resumable)",
+                detail=detail,
             )
         )
     elif live_info is not None and (herdr_available or _herdr_app_binary() is not None):
@@ -419,7 +436,7 @@ def plan_actions(
             )
         )
 
-    if not is_pruned and not is_current:
+    if not is_pruned and not is_current and not is_non_resumable:
         if same_home:
             _add(
                 LaunchOption(
@@ -945,3 +962,155 @@ async def execute_launch_option(
         status="error",
         message=f"Unsupported action: {option.action}",
     )
+
+
+def _canonical_session_dir_matches(manager: Any, card: SessionCard, sdir: Path) -> bool:
+    """Verify that ``sdir`` is the canonical ``base_dir / session_id`` managed by ``manager``."""
+    if card.parent_uid is not None or not card.session_id:
+        return False
+    try:
+        expected = (Path(manager.base_dir) / card.session_id).resolve()
+        return sdir.resolve() == expected
+    except OSError:
+        return False
+
+
+def toggle_session_pin(
+    card: SessionCard,
+    *,
+    new_pinned: bool,
+    store: Any = None,
+    active_session_manager: Any = None,
+) -> tuple[bool, str]:
+    """Persist a session's pinned state through the host SessionManager and AtlasStore."""
+    sdir = Path(card.session_dir)
+    if card.state == "pruned" or not sdir.is_dir():
+        return False, "Pruned session — directory no longer exists on disk."
+    if card.parent_uid is not None:
+        return False, "Child subagent sessions cannot be pinned directly."
+
+    try:
+        from fast_agent.session.locking import SessionBusyError
+        from fast_agent.session.session_manager import SessionManager
+    except ImportError:
+        return False, "fast-agent session runtime unavailable."
+
+    handled_by_active = False
+    if active_session_manager is not None:
+        curr = getattr(active_session_manager, "current_session", None)
+        curr_dir = getattr(curr, "directory", None) if curr is not None else None
+        curr_info = getattr(curr, "info", None) if curr is not None else None
+        curr_name = getattr(curr_info, "name", None) if curr_info is not None else None
+        if (
+            curr is not None
+            and curr_dir is not None
+            and curr_name == card.session_id
+            and _paths_equal(str(curr_dir), str(sdir))
+            and _canonical_session_dir_matches(active_session_manager, card, sdir)
+        ):
+            try:
+                curr.set_pinned(new_pinned)
+                handled_by_active = True
+            except Exception as exc:
+                return False, f"Failed to update pin: {exc}"
+
+    if not handled_by_active:
+        ws_cwd = Path(card.workspace_dir or card.cwd or Path(card.home_dir).parent)
+        try:
+            manager = SessionManager(
+                cwd=ws_cwd,
+                home_override=Path(card.home_dir),
+                respect_env_override=False,
+                surface="session-atlas",
+            )
+        except Exception as exc:
+            return False, f"Failed to open session store: {exc}"
+        try:
+            if not _canonical_session_dir_matches(manager, card, sdir):
+                return False, "Non-canonical session directory — inspection only."
+            sess = manager.get_session(card.session_id)
+            if sess is None:
+                return False, "Session metadata not found."
+            sess.set_pinned(new_pinned)
+        except SessionBusyError:
+            return False, "Session is active in another terminal — pin from that session."
+        except Exception as exc:
+            return False, f"Failed to update pin: {exc}"
+        finally:
+            manager.close()
+
+    if store is not None:
+        from . import scanner
+
+        new_fp = scanner.compute_session_fingerprint(sdir)
+        store.set_session_pinned(card.uid, new_pinned, fingerprint=new_fp)
+
+    label = "Pinned ★" if new_pinned else "Unpinned"
+    return True, f"{label}: {card.session_id}"
+
+
+def delete_or_prune_session(
+    card: SessionCard,
+    *,
+    store: Any,
+    current_home: str | None = None,
+    current_session_id: str | None = None,
+) -> Literal["deleted", "purged", "busy", "pinned", "error"]:
+    """Delete a canonical session via host SessionManager, or purge a pruned ghost from AtlasStore."""
+    if (
+        current_home
+        and current_session_id
+        and card.session_id == current_session_id
+        and _paths_equal(card.home_dir, current_home)
+    ):
+        return "busy"
+
+    sdir = Path(card.session_dir)
+    if card.state == "pruned" or not sdir.exists():
+        store.delete_sessions([card.uid])
+        return "purged"
+    if card.parent_uid is not None:
+        return "error"
+
+    try:
+        from fast_agent.session.session_manager import SessionManager, is_session_pinned
+    except ImportError:
+        return "error"
+
+    ws_cwd = Path(card.workspace_dir or card.cwd or Path(card.home_dir).parent)
+    try:
+        manager = SessionManager(
+            cwd=ws_cwd,
+            home_override=Path(card.home_dir),
+            respect_env_override=False,
+            surface="session-atlas",
+        )
+    except Exception:
+        return "error"
+
+    try:
+        if not _canonical_session_dir_matches(manager, card, sdir):
+            return "error"
+        if (sdir / "session.json").exists():
+            sess = manager.get_session(card.session_id)
+            if sess is None:
+                return "error"
+            if is_session_pinned(sess.info):
+                if store is not None:
+                    from . import scanner
+
+                    new_fp = scanner.compute_session_fingerprint(sdir)
+                    store.set_session_pinned(card.uid, True, fingerprint=new_fp)
+                return "pinned"
+        res = manager.delete_session_result(card.session_id)
+    except Exception:
+        return "error"
+    finally:
+        manager.close()
+
+    if res.deleted or (res.status == "not_found" and not sdir.exists()):
+        store.delete_sessions([card.uid])
+        return "deleted"
+    if res.status == "busy":
+        return "busy"
+    return "error"

@@ -223,7 +223,15 @@ async def sessions_search(
     for hit in hits:
         card = hit.card
         same = bool(current_home and card.home_dir and launch._paths_equal(card.home_dir, current_home))
-        _, shell_cmd = launch.build_resume_command(card, launch_prefix=launch_prefix)
+        is_non_resumable = card.parent_uid is not None or not card.resumable
+        if is_non_resumable:
+            resume_command: str | None = None
+            shell_cmd: str | None = None
+        else:
+            _, shell_cmd = launch.build_resume_command(card, launch_prefix=launch_prefix)
+            resume_command = (
+                f"/resume {card.session_id}" if same else f"/sessions open {card.session_id}"
+            )
         live_info = live_map.get(card.uid)
         results.append(
             {
@@ -239,11 +247,12 @@ async def sessions_search(
                 "last_activity_ms": card.last_activity_ms,
                 "age": render.format_age(card.last_activity_ms),
                 "state": card.state,
+                "resumable": not is_non_resumable,
                 "same_home": same,
                 "live_terminal_id": live_info.terminal_id if live_info else None,
                 "snippet": hit.snippet,
                 "first_prompt": card.first_prompt[:240],
-                "resume_command": f"/resume {card.session_id}" if same else f"/sessions open {card.session_id}",
+                "resume_command": resume_command,
                 "shell_command": shell_cmd,
             }
         )
@@ -273,7 +282,15 @@ async def sessions_read(
 
     transcript = await asyncio.to_thread(_read_session_transcript, card, max_chars=max_chars)
     same = bool(current_home and card.home_dir and launch._paths_equal(card.home_dir, current_home))
-    _, shell_cmd = launch.build_resume_command(card, launch_prefix=_launch_prefix(config))
+    is_non_resumable = card.parent_uid is not None or not card.resumable
+    if is_non_resumable:
+        resume_command: str | None = None
+        shell_cmd: str | None = None
+    else:
+        _, shell_cmd = launch.build_resume_command(card, launch_prefix=_launch_prefix(config))
+        resume_command = (
+            f"/resume {card.session_id}" if same else f"/sessions open {card.session_id}"
+        )
 
     return {
         "found": True,
@@ -289,6 +306,7 @@ async def sessions_read(
         "total_tokens": card.total_tokens,
         "cost_usd": card.cost_usd,
         "state": card.state,
+        "resumable": not is_non_resumable,
         "same_home": same,
         "tools_used": card.tools_used,
         "files_touched": card.files_touched,
@@ -300,7 +318,7 @@ async def sessions_read(
             for c in children
         ],
         "transcript": transcript,
-        "resume_command": f"/resume {card.session_id}" if same else f"/sessions open {card.session_id}",
+        "resume_command": resume_command,
         "shell_command": shell_cmd,
     }
 
@@ -322,6 +340,26 @@ async def sessions_open(
         store.record_suggestion(card.uid, "Selected by agent")
 
     same = bool(current_home and card.home_dir and launch._paths_equal(card.home_dir, current_home))
+
+    if card.parent_uid is not None or not card.resumable:
+        parent_sid: str | None = None
+        if card.parent_uid:
+            parts = card.parent_uid.split(":", 2)
+            if len(parts) == 3 and parts[2]:
+                parent_sid = parts[2]
+        return {
+            "status": "non_resumable",
+            "reason": "Nested child/worker session cannot be resumed directly by ID.",
+            "same_home": same,
+            "session_id": card.session_id,
+            "parent_session_id": parent_sid,
+            "title": card.display_title,
+            "directory": card.pretty_path,
+            "user_command": f"/sessions show {card.session_id}",
+            "resume_command": None,
+            "shell_command": None,
+        }
+
     resume_cmd = f"/resume {card.session_id}"
     user_cmd = resume_cmd if same else f"/sessions open {card.session_id}"
     _, shell_cmd = launch.build_resume_command(card, launch_prefix=_launch_prefix(config))

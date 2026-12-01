@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
+from urllib.parse import quote
 
 from .models import (
     DEFAULT_MACHINE,
@@ -333,25 +334,45 @@ def _card_to_params(card: SessionCard) -> tuple[object, ...]:
     )
 
 
+class IncompatibleIndexError(RuntimeError):
+    """Raised when opening an incompatible or uninitialized index in read-only mode."""
+
+
 class AtlasStore:
     """SQLite WAL + FTS5 index of fast-agent sessions across workspaces."""
 
-    def __init__(self, db_path: Path | str) -> None:
-        self.db_path = Path(db_path).expanduser()
-        parent = self.db_path.parent
-        existed_parent = parent.exists()
-        parent.mkdir(parents=True, exist_ok=True)
-        if not existed_parent:
-            _safe_chmod(parent, 0o700)
+    def __init__(self, db_path: Path | str, *, read_only: bool = False) -> None:
+        is_memory = str(db_path) == ":memory:"
+        use_uri = False
+        if is_memory:
+            self.db_path = Path(":memory:")
+            existed_db = False
+            connect_target = ":memory:"
+        elif read_only:
+            self.db_path = Path(db_path).expanduser()
+            if not self.db_path.is_file():
+                raise FileNotFoundError(str(self.db_path))
+            existed_db = True
+            connect_target = f"file:{quote(self.db_path.resolve().as_posix(), safe='/:')}?mode=ro"
+            use_uri = True
+        else:
+            self.db_path = Path(db_path).expanduser()
+            parent = self.db_path.parent
+            existed_parent = parent.exists()
+            parent.mkdir(parents=True, exist_ok=True)
+            if not existed_parent:
+                _safe_chmod(parent, 0o700)
+            existed_db = self.db_path.exists()
+            connect_target = str(self.db_path)
 
-        existed_db = self.db_path.exists()
         self._conn = sqlite3.connect(
-            str(self.db_path),
+            connect_target,
             timeout=5.0,
             check_same_thread=False,
+            uri=use_uri,
         )
         self._conn.row_factory = sqlite3.Row
-        if not existed_db:
+        if not is_memory and not read_only and not existed_db:
             _safe_chmod(self.db_path, 0o600)
 
         self._conn.execute("PRAGMA busy_timeout=5000")
@@ -370,9 +391,18 @@ class AtlasStore:
             except sqlite3.OperationalError:
                 needs_init = True
 
+        if read_only and not is_memory:
+            if needs_init or needs_rebuild:
+                self._conn.close()
+                raise IncompatibleIndexError(
+                    f"Index at {self.db_path} uses an incompatible or uninitialized schema"
+                )
+            return
+
         if needs_init:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
+            if not is_memory:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
             if needs_rebuild:
                 self._conn.executescript(
                     """
@@ -389,7 +419,7 @@ class AtlasStore:
                 (str(SCHEMA_VERSION),),
             )
             self._conn.commit()
-            if not existed_db:
+            if not is_memory and not existed_db:
                 _safe_chmod(self.db_path, 0o600)
 
     def __enter__(self) -> Self:
@@ -684,6 +714,94 @@ class AtlasStore:
                 (machine, home_dir),
             )
             return cur.rowcount
+
+    def set_session_pinned(
+        self,
+        uid: str,
+        pinned: bool,
+        *,
+        fingerprint: str | None = None,
+    ) -> bool:
+        if not uid:
+            return False
+        pin_val = 1 if pinned else 0
+        with self._conn:
+            if fingerprint is not None:
+                cur = self._conn.execute(
+                    "UPDATE sessions SET pinned = ?, fingerprint = ? WHERE uid = ?",
+                    (pin_val, fingerprint, uid),
+                )
+            else:
+                cur = self._conn.execute(
+                    "UPDATE sessions SET pinned = ? WHERE uid = ?",
+                    (pin_val, uid),
+                )
+            return cur.rowcount > 0
+
+    def delete_sessions(self, uids: Sequence[str]) -> int:
+        """Delete sessions and any descendant child rows from all index tables."""
+        raw_uids = [u for u in dict.fromkeys(uids) if u]
+        if not raw_uids:
+            return 0
+
+        with self._conn:
+            to_delete: set[str] = set()
+            affected_parents: set[str] = set()
+            frontier = list(raw_uids)
+            while frontier:
+                next_frontier: list[str] = []
+                for start in range(0, len(frontier), 400):
+                    chunk = frontier[start : start + 400]
+                    placeholders = ", ".join("?" for _ in chunk)
+                    rows = self._conn.execute(
+                        f"SELECT uid, parent_uid FROM sessions "
+                        f"WHERE uid IN ({placeholders}) OR parent_uid IN ({placeholders})",
+                        (*chunk, *chunk),
+                    ).fetchall()
+                    for row in rows:
+                        uid = row["uid"]
+                        parent_uid = row["parent_uid"]
+                        if uid not in to_delete:
+                            to_delete.add(uid)
+                            next_frontier.append(uid)
+                        if parent_uid:
+                            affected_parents.add(parent_uid)
+                frontier = next_frontier
+
+            if not to_delete:
+                return 0
+
+            delete_list = sorted(to_delete)
+            deleted_count = 0
+            for start in range(0, len(delete_list), 400):
+                chunk = delete_list[start : start + 400]
+                placeholders = ", ".join("?" for _ in chunk)
+                self._conn.execute(
+                    f"DELETE FROM suggestions WHERE uid IN ({placeholders})",
+                    chunk,
+                )
+                self._conn.execute(
+                    f"DELETE FROM session_text WHERE uid IN ({placeholders})",
+                    chunk,
+                )
+                cur = self._conn.execute(
+                    f"DELETE FROM sessions WHERE uid IN ({placeholders})",
+                    chunk,
+                )
+                deleted_count += cur.rowcount
+
+            for parent_uid in affected_parents - to_delete:
+                self._conn.execute(
+                    """
+                    UPDATE sessions
+                    SET worker_count = (
+                        SELECT COUNT(*) FROM sessions c WHERE c.parent_uid = sessions.uid
+                    )
+                    WHERE uid = ?
+                    """,
+                    (parent_uid,),
+                )
+            return deleted_count
 
     def record_sweep_timestamp(self, ts_ms: int | None = None) -> None:
         stamp = _now_ms() if ts_ms is None else int(ts_ms)

@@ -13,15 +13,16 @@ import json
 import logging
 import re
 import shlex
+import sqlite3
 import sys
 import threading
+from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
 
     from fast_agent.command_actions import (
         PluginCommandActionContext,
@@ -150,14 +151,16 @@ def _plugin_tools_supported() -> bool:
 
 def _plugin_config(ctx: Any) -> dict[str, Any]:
     settings = getattr(ctx, "settings", None)
-    if settings is None:
-        return {}
-    plugins = getattr(settings, "plugins", None)
-    raw_cfg = getattr(plugins, "config", None) if plugins is not None else None
-    if isinstance(raw_cfg, dict):
-        entry = raw_cfg.get(PLUGIN_NAME, {})
-        if isinstance(entry, dict):
-            return entry
+    if settings is not None:
+        plugins = getattr(settings, "plugins", None)
+        raw_cfg = getattr(plugins, "config", None) if plugins is not None else None
+        if isinstance(raw_cfg, Mapping):
+            entry = raw_cfg.get(PLUGIN_NAME, {})
+            if isinstance(entry, Mapping):
+                return dict(entry)
+    direct_cfg = getattr(ctx, "config", None)
+    if isinstance(direct_cfg, Mapping):
+        return dict(direct_cfg)
     return {}
 
 
@@ -372,6 +375,7 @@ def _build_query_loader(
         if state.scope == "dirs":
             state.parsed = models.ParsedQuery(raw=state.query)
             state.dirs = store.directory_summaries(
+                since_ms=state.dirs_since_ms,
                 include_hidden=state.show_hidden_dirs,
                 include_all_kinds=state.include_workers,
             )
@@ -385,6 +389,12 @@ def _build_query_loader(
             overrides["home_filter"] = current_home
         if state.drilled_cwd:
             overrides["exact_cwd"] = state.drilled_cwd
+            if state.dirs_since_ms is not None and parsed.since_ms is None:
+                overrides["since_ms"] = state.dirs_since_ms
+                if state.dirs_window_label and not parsed.since_label:
+                    overrides["since_label"] = state.dirs_window_label
+            if state.include_workers and not parsed.include_all_kinds:
+                overrides["include_all_kinds"] = True
         if state.scope == "live":
             overrides["live_only"] = True
         if overrides:
@@ -414,6 +424,11 @@ async def _run_interactive_browser(
     current_cwd: str | None,
     current_session_id: str | None,
     color: bool,
+    dirs_since_ms: int | None = None,
+    dirs_window_label: str = "",
+    initial_show_hidden_dirs: bool = False,
+    initial_include_workers: bool = False,
+    active_session_manager: Any = None,
 ) -> Any:
     live_snapshot = await asyncio.to_thread(launch.fetch_live_terminal_snapshot)
     live_map: dict[str, Any] = {}
@@ -436,7 +451,11 @@ async def _run_interactive_browser(
         live_map=live_map,
         limit=200,
     )
-    initial_dirs = store.directory_summaries(include_hidden=False)
+    initial_dirs = store.directory_summaries(
+        since_ms=dirs_since_ms,
+        include_hidden=initial_show_hidden_dirs,
+        include_all_kinds=initial_include_workers,
+    )
 
     enter_cfg = config.get("enter_mode", "auto")
     enter_mode = (
@@ -450,7 +469,11 @@ async def _run_interactive_browser(
         dirs=initial_dirs,
         scope=initial_scope,
         query=initial_query,
+        include_workers=initial_include_workers,
         parsed=initial_parsed,
+        show_hidden_dirs=initial_show_hidden_dirs,
+        dirs_since_ms=dirs_since_ms,
+        dirs_window_label=dirs_window_label,
         current_home=current_home,
         current_cwd=current_cwd,
         current_session_id=current_session_id,
@@ -471,6 +494,25 @@ async def _run_interactive_browser(
     def _toggle_hide_dir(d: Any) -> bool:
         matched = store.set_home_hidden(d.home_dir or d.directory, not d.hidden)
         return bool(matched)
+
+    def _toggle_pin(card: Any, new_pinned: bool) -> tuple[bool, str]:
+        return launch.toggle_session_pin(
+            card,
+            new_pinned=new_pinned,
+            store=store,
+            active_session_manager=active_session_manager,
+        )
+
+    def _confirm_delete(cards: Any) -> dict[str, str]:
+        outcomes: dict[str, str] = {}
+        for card in cards:
+            outcomes[card.uid] = launch.delete_or_prune_session(
+                card,
+                store=store,
+                current_home=current_home,
+                current_session_id=current_session_id,
+            )
+        return outcomes
 
     stop_event = threading.Event()
     db_path = store.db_path
@@ -506,6 +548,8 @@ async def _run_interactive_browser(
         state,
         on_query_change=loader,
         on_toggle_hide_dir=_toggle_hide_dir,
+        on_toggle_pin=_toggle_pin,
+        on_confirm_delete=_confirm_delete,
         on_background_refresh=_background_refresh,
         refresh_stop_event=stop_event,
     )
@@ -539,9 +583,12 @@ async def _finish_launch_selection(
         launch_prefix = (
             prefix_cfg if isinstance(prefix_cfg, str) and prefix_cfg.strip() else "fast-agent go"
         )
-        _, shell_cmd = launch.build_resume_command(card, launch_prefix=launch_prefix)
         same = bool(current_home and card.home_dir and launch._paths_equal(card.home_dir, current_home))
-        resume_hint = f"/resume {card.session_id}" if same else shell_cmd
+        if card.parent_uid is not None or not card.resumable:
+            resume_hint = None
+        else:
+            _, shell_cmd = launch.build_resume_command(card, launch_prefix=launch_prefix)
+            resume_hint = f"/resume {card.session_id}" if same else shell_cmd
         card_str = render.render_session_detail_card(
             card,
             children=children,
@@ -666,49 +713,39 @@ async def _handle_ask(
         )
 
         response_text = ""
-        use_generate = hasattr(agent, "generate")
-        has_history_restore = hasattr(ctx, "message_history") and hasattr(ctx, "load_message_history")
-        history = list(ctx.message_history) if (not use_generate and has_history_restore) else None
-        try:
+        if hasattr(agent, "generate") and callable(agent.generate):
+            req_params: Any = None
             try:
-                from fast_agent.ui.display_suppression import suppress_interactive_display
+                from fast_agent.types import RequestParams
 
-                suppress_cm: Any = suppress_interactive_display()
-            except ImportError:
-                suppress_cm = nullcontext()
+                req_params = RequestParams(
+                    use_history=False,
+                    max_iterations=1,
+                )
+            except Exception:
+                _LOGGER.debug("session-atlas ask RequestParams unavailable", exc_info=True)
+                req_params = None
 
-            with suppress_cm:
-                if use_generate:
-                    req_params: Any = None
+            if req_params is not None:
+                try:
                     try:
-                        from fast_agent.types import RequestParams
+                        from fast_agent.ui.display_suppression import suppress_interactive_display
 
-                        req_params = RequestParams(
-                            use_history=False,
-                            max_iterations=1,
-                            tool_choice="none",
-                        )
-                    except Exception:
-                        req_params = None
-                    if req_params is not None:
-                        raw_resp = await agent.generate(prompt, req_params)
-                    else:
-                        raw_resp = await agent.generate(prompt)
+                        suppress_cm: Any = suppress_interactive_display()
+                    except ImportError:
+                        suppress_cm = nullcontext()
+
+                    with suppress_cm:
+                        raw_resp = await agent.generate(prompt, req_params, tools=[])
                     if isinstance(raw_resp, str):
                         response_text = raw_resp
                     elif hasattr(raw_resp, "last_text") and callable(raw_resp.last_text):
                         response_text = raw_resp.last_text() or ""
                     else:
                         response_text = str(raw_resp)
-                else:
-                    raw_resp = await agent.send(prompt)
-                    response_text = raw_resp if isinstance(raw_resp, str) else str(raw_resp)
-        except Exception:
-            _LOGGER.debug("session-atlas ask LLM rerank failed", exc_info=True)
-            response_text = ""
-        finally:
-            if history is not None:
-                ctx.load_message_history(history)
+                except Exception:
+                    _LOGGER.debug("session-atlas ask LLM rerank failed", exc_info=True)
+                    response_text = ""
 
         parsed_items = _extract_json_array(response_text)
         if parsed_items:
@@ -746,10 +783,17 @@ async def _handle_ask(
     prefill: str | None = None
     if getattr(ctx, "is_tui", False) and ranked and ranked[0][1] >= 70:
         top_card = ranked[0][0].card
-        same = bool(
-            current_home and top_card.home_dir and launch._paths_equal(top_card.home_dir, current_home)
-        )
-        prefill = f"/resume {top_card.session_id}" if same else f"/sessions open {top_card.session_id}"
+        if top_card.parent_uid is None and top_card.resumable and top_card.state != "pruned":
+            same = bool(
+                current_home
+                and top_card.home_dir
+                and launch._paths_equal(top_card.home_dir, current_home)
+            )
+            prefill = (
+                f"/resume {top_card.session_id}"
+                if same
+                else f"/sessions open {top_card.session_id}"
+            )
 
     return _action_result(markdown=md, buffer_prefill=prefill)
 
@@ -759,6 +803,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
     config = _plugin_config(ctx)
     db_path = store_mod.resolve_db_path(config)
     current_home, current_cwd, current_session_id = _resolve_session_context(ctx)
+    active_session_manager = getattr(getattr(ctx, "context", None), "session_manager", None)
     is_tui = bool(getattr(ctx, "is_tui", False))
 
     raw_args = (ctx.arguments or "").strip()
@@ -771,73 +816,83 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
     if sub == "help" or sub in ("-h", "--help"):
         return _action_result(message=_SESSIONS_HELP)
 
-    allow_auto_sweep = sub not in ("sweep", "status", "help")
-
-    with store_mod.AtlasStore(db_path) as store:
-        await _ensure_bootstrapped(
-            store,
-            config=config,
-            current_home=current_home,
-            current_cwd=current_cwd,
-            allow_auto_sweep=allow_auto_sweep,
-            is_tui=is_tui,
+    if sub == "status":
+        plain = "--plain" in tokens[1:]
+        status: Any = None
+        if db_path.is_file():
+            try:
+                with store_mod.AtlasStore(db_path, read_only=True) as store:
+                    status = store.status()
+            except (OSError, sqlite3.Error, store_mod.IncompatibleIndexError):
+                status = None
+        if status is None:
+            try:
+                size_bytes = db_path.stat().st_size if db_path.is_file() else 0
+            except OSError:
+                size_bytes = 0
+            status = models.StoreStatus(
+                db_path=str(db_path),
+                db_size_bytes=size_bytes,
+                homes_total=0,
+                homes_hidden=0,
+                sessions_total=0,
+                by_kind={},
+                pruned_count=0,
+                last_sweep_ms=None,
+            )
+        tools_avail = _plugin_tools_supported()
+        card = render.render_status_card(
+            status,
+            tools_available=tools_avail,
+            color=is_tui and not plain,
         )
+        return _action_result(message=card)
 
-        if sub == "status":
-            plain = "--plain" in tokens[1:]
-            status = store.status()
-            tools_avail = _plugin_tools_supported()
-            card = render.render_status_card(
-                status,
-                tools_available=tools_avail,
-                color=is_tui and not plain,
+    if sub == "sweep":
+        dry_run = False
+        plain = False
+        include_all = False
+        path_args: list[Path] = []
+        for tok in tokens[1:]:
+            if tok == "--dry-run":
+                dry_run = True
+            elif tok == "--plain":
+                plain = True
+            elif tok == "--all":
+                include_all = True
+            else:
+                path_args.append(Path(tok).expanduser())
+
+        roots = path_args or ([Path.home()] if include_all else _default_sweep_roots(config))
+        max_depth = config.get("max_depth", 6)
+        depth_val = (
+            None
+            if include_all
+            else (
+                max_depth
+                if isinstance(max_depth, int) and not isinstance(max_depth, bool)
+                else 6
             )
-            return _action_result(message=card)
-
-        if sub in ("hide", "unhide"):
-            target = " ".join(tokens[1:]).strip()
-            if not target:
-                return _action_result(message=f"Usage: /sessions {sub} <directory>")
-            hidden = sub == "hide"
-            matched = store.set_home_hidden(target, hidden)
-            if not matched:
-                return _action_result(message=f"No indexed workspace matched `{target}`.")
-            verb = "Hidden" if hidden else "Unhidden"
-            return _action_result(message=f"{verb}: {', '.join(matched)}")
-
-        if sub == "sweep":
-            dry_run = False
-            plain = False
-            include_all = False
-            path_args: list[Path] = []
-            for tok in tokens[1:]:
-                if tok == "--dry-run":
-                    dry_run = True
-                elif tok == "--plain":
-                    plain = True
-                elif tok == "--all":
-                    include_all = True
-                else:
-                    path_args.append(Path(tok).expanduser())
-
-            roots = path_args or ([Path.home()] if include_all else _default_sweep_roots(config))
-            max_depth = config.get("max_depth", 6)
-            depth_val = (
-                None
-                if include_all
-                else (
-                    max_depth
-                    if isinstance(max_depth, int) and not isinstance(max_depth, bool)
-                    else 6
-                )
-            )
-            exclude_globs = config.get("exclude_globs", ())
-            excludes = (
-                tuple(str(g) for g in exclude_globs)
-                if isinstance(exclude_globs, (list, tuple))
-                else ()
-            )
-            cancel = threading.Event()
+        )
+        exclude_globs = config.get("exclude_globs", ())
+        excludes = (
+            tuple(str(g) for g in exclude_globs)
+            if isinstance(exclude_globs, (list, tuple))
+            else ()
+        )
+        cancel = threading.Event()
+        if dry_run:
+            store_cm: Any = None
+            if db_path.is_file():
+                try:
+                    store_cm = store_mod.AtlasStore(db_path, read_only=True)
+                except (OSError, sqlite3.Error, store_mod.IncompatibleIndexError):
+                    store_cm = None
+            if store_cm is None:
+                store_cm = store_mod.AtlasStore(":memory:")
+        else:
+            store_cm = store_mod.AtlasStore(db_path)
+        with store_cm as store:
             with _rich_status_ctx(
                 "Session Atlas: sweeping workspaces…", enabled=is_tui and not plain
             ) as status_ui:
@@ -862,8 +917,29 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
                 except BaseException:
                     cancel.set()
                     raise
-            card = render.render_sweep_card(stats, color=is_tui and not plain)
-            return _action_result(message=card)
+        card = render.render_sweep_card(stats, color=is_tui and not plain)
+        return _action_result(message=card)
+
+    with store_mod.AtlasStore(db_path) as store:
+        await _ensure_bootstrapped(
+            store,
+            config=config,
+            current_home=current_home,
+            current_cwd=current_cwd,
+            allow_auto_sweep=True,
+            is_tui=is_tui,
+        )
+
+        if sub in ("hide", "unhide"):
+            target = " ".join(tokens[1:]).strip()
+            if not target:
+                return _action_result(message=f"Usage: /sessions {sub} <directory>")
+            hidden = sub == "hide"
+            matched = store.set_home_hidden(target, hidden)
+            if not matched:
+                return _action_result(message=f"No indexed workspace matched `{target}`.")
+            verb = "Hidden" if hidden else "Unhidden"
+            return _action_result(message=f"{verb}: {', '.join(matched)}")
 
         if sub == "dirs":
             window_token = "30d"
@@ -880,6 +956,11 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
                 else:
                     window_token = tok
 
+            try:
+                since_ms, window_label = query.parse_window_ms(window_token)
+            except ValueError as exc:
+                return _action_result(message=f"Invalid window `{window_token}`: {exc}")
+
             if browse and is_tui:
                 return await _run_interactive_browser(
                     store,
@@ -890,12 +971,12 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
                     current_cwd=current_cwd,
                     current_session_id=current_session_id,
                     color=not plain,
+                    dirs_since_ms=since_ms,
+                    dirs_window_label=window_label or window_token,
+                    initial_show_hidden_dirs=include_all,
+                    initial_include_workers=include_all,
+                    active_session_manager=active_session_manager,
                 )
-
-            try:
-                since_ms, window_label = query.parse_window_ms(window_token)
-            except ValueError as exc:
-                return _action_result(message=f"Invalid window `{window_token}`: {exc}")
 
             summaries = store.directory_summaries(
                 since_ms=since_ms,
@@ -929,8 +1010,11 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
             launch_prefix = (
                 prefix_cfg if isinstance(prefix_cfg, str) and prefix_cfg.strip() else "fast-agent go"
             )
-            _, shell_cmd = launch.build_resume_command(card_obj, launch_prefix=launch_prefix)
-            resume_hint = f"/resume {card_obj.session_id}" if same else shell_cmd
+            if card_obj.parent_uid is not None or not card_obj.resumable:
+                resume_hint = None
+            else:
+                _, shell_cmd = launch.build_resume_command(card_obj, launch_prefix=launch_prefix)
+                resume_hint = f"/resume {card_obj.session_id}" if same else shell_cmd
             rendered = render.render_session_detail_card(
                 card_obj,
                 children=children,
@@ -1031,6 +1115,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
                 current_cwd=current_cwd,
                 current_session_id=current_session_id,
                 color=True,
+                active_session_manager=active_session_manager,
             )
 
         parsed = query.parse_query(initial_query)
@@ -1059,10 +1144,16 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
         )
 
 
-def complete_sessions(
+async def complete_sessions(
     ctx: PluginCommandCompletionContext,
 ) -> list[PluginCommandCompletion]:
     """Contextual SQLite-only tab completion for ``/sessions`` (never walks disk)."""
+    return await asyncio.to_thread(_complete_sessions_sync, ctx)
+
+
+def _complete_sessions_sync(
+    ctx: PluginCommandCompletionContext,
+) -> list[PluginCommandCompletion]:
     config = _plugin_config(ctx)
     db_path = store_mod.resolve_db_path(config)
     completed = tuple(t.casefold() for t in (ctx.completed_tokens or ()))

@@ -60,19 +60,22 @@ Type directly in the browser or pass inline tokens to `/sessions`:
 
 | Key | Action |
 | --- | --- |
-| Printable text (incl. Space) | Live FTS5 & facet search |
+| `/` or `Ctrl+F` | Focus live FTS5 & facet search (`Enter`, `↓`, or `Esc` returns to list keeping filter) |
+| `d` | Mark or unmark highlighted session for delete/prune (highlighted in red with `✗`) |
+| `x` / `D` / `Delete` | Open delete/prune confirmation for marked sessions (`y` confirms; `n`/`Enter`/`Esc` cancels) |
+| `p` | Toggle pin (`★`) immediately on highlighted session (persists to `session.json` + index) |
 | `Backspace` / `Ctrl+U` | Delete char (or pop directory drill-down) / clear query |
 | `↑` / `↓` / `PgUp` / `PgDn` / `Home` / `End` | Navigate list or action menu |
 | `Tab` / `Shift+Tab` / `←` / `→` | Cycle scopes: `all` → `here` → `live` → `dirs` |
 | `Enter` | Run primary smart action (or drill into directory in `dirs` scope) |
 | `Ctrl+O` | Open inline action menu (focus, resume here, Herdr pane, tmux, copy, summary, insert ref) |
 | `Ctrl+Y` | Copy & print shell resume command immediately |
-| `Ctrl+W` | Delete previous word in search query |
+| `Ctrl+W` | Delete previous word in search query (in search mode) |
 | `Ctrl+T` | Toggle showing child/worker sessions |
 | `Ctrl+S` | Toggle relevance vs. recency sort |
 | `Ctrl+X` | Hide/unhide highlighted directory (in `dirs` scope) |
 | `Ctrl+H` | Toggle showing hidden directories (in `dirs` scope on empty query) |
-| `Esc` / `Ctrl+C` | Close menu / pop drill-down / exit browser |
+| `Esc` / `Ctrl+C` | Close menu / cancel confirm / exit search / close browser without deleting marked sessions |
 
 ## Configuration
 

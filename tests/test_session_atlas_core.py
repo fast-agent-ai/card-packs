@@ -7,8 +7,8 @@ import importlib.util
 import json
 import os
 import shutil
-import stat
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -996,12 +996,105 @@ class ScannerAndStoreTests(unittest.TestCase):
         conn.commit()
         conn.close()
 
+        with self.assertRaises(store_mod.IncompatibleIndexError):
+            store_mod.AtlasStore(self.db_path, read_only=True)
+
+        # Read-only failure must NOT have mutated schema_version
+        conn = sqlite3.connect(str(self.db_path))
+        row_ro = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        conn.close()
+        self.assertEqual(row_ro[0], "1")
+
         with store_mod.AtlasStore(self.db_path) as rebuilt:
             row = rebuilt._conn.execute(
                 "SELECT value FROM meta WHERE key = 'schema_version'"
             ).fetchone()
             self.assertIsNotNone(row)
             self.assertEqual(str(row["value"]), str(models.SCHEMA_VERSION))
+
+    def test_set_session_pinned_and_delete_sessions_cascades_and_recomputes_workers(self) -> None:
+        now_ms = int(time.time() * 1000)
+        parent = models.SessionCard(
+            uid="local:parent:parent",
+            session_id="261201-1000-prnt",
+            home_dir="/tmp/ws/.fast-agent",
+            workspace_dir="/tmp/ws",
+            session_dir="/tmp/ws/.fast-agent/sessions/261201-1000-prnt",
+            cwd="/tmp/ws",
+            title="Parent session",
+            last_activity_ms=now_ms,
+            fingerprint="fp-initial",
+        )
+        child1 = models.SessionCard(
+            uid="local:child1:child1",
+            session_id="261201-1001-ch01",
+            home_dir="/tmp/ws/.fast-agent",
+            workspace_dir="/tmp/ws",
+            session_dir="/tmp/ws/.fast-agent/sessions/261201-1000-prnt/subagents/ch01",
+            parent_uid=parent.uid,
+            kind="worker",
+            cwd="/tmp/ws",
+            title="Child one",
+            last_activity_ms=now_ms + 1,
+        )
+        child2 = models.SessionCard(
+            uid="local:child2:child2",
+            session_id="261201-1002-ch02",
+            home_dir="/tmp/ws/.fast-agent",
+            workspace_dir="/tmp/ws",
+            session_dir="/tmp/ws/.fast-agent/sessions/261201-1000-prnt/subagents/ch02",
+            parent_uid=parent.uid,
+            kind="worker",
+            cwd="/tmp/ws",
+            title="Child two",
+            last_activity_ms=now_ms + 2,
+        )
+        bundles = [
+            models.IndexedSessionBundle(
+                card=c,
+                text=models.SessionTextPayload(
+                    uid=c.uid,
+                    title_text=c.title,
+                    prompts_text="hello world",
+                    replies_text="",
+                    place_text="/tmp/ws",
+                ),
+            )
+            for c in (parent, child1, child2)
+        ]
+        self.store.upsert_bundles(bundles)
+        self.store.record_suggestion(parent.uid, "relevant parent")
+        self.store.record_suggestion(child1.uid, "relevant child")
+
+        # Pin toggle with fingerprint update
+        self.assertTrue(self.store.set_session_pinned(parent.uid, True, fingerprint="fp-pinned"))
+        got = self.store.get_session(parent.uid)
+        self.assertIsNotNone(got)
+        assert got is not None
+        self.assertTrue(got.pinned)
+        self.assertEqual(got.fingerprint, "fp-pinned")
+        self.assertEqual(got.worker_count, 2)
+
+        self.assertTrue(self.store.set_session_pinned(parent.uid, False))
+        got2 = self.store.get_session(parent.uid)
+        assert got2 is not None
+        self.assertFalse(got2.pinned)
+        self.assertFalse(self.store.set_session_pinned("nonexistent-uid", True))
+
+        # Deleting one child recomputes parent worker_count to 1
+        self.assertEqual(self.store.delete_sessions([child1.uid]), 1)
+        got3 = self.store.get_session(parent.uid)
+        assert got3 is not None
+        self.assertEqual(got3.worker_count, 1)
+        self.assertNotIn(child1.uid, self.store.recent_suggestions())
+
+        # Deleting parent cascades to remaining child across sessions, session_text, and suggestions
+        self.assertEqual(self.store.delete_sessions([parent.uid]), 2)
+        self.assertIsNone(self.store.get_session(parent.uid))
+        self.assertIsNone(self.store.get_session(child2.uid))
+        self.assertEqual(self.store.recent_suggestions(), {})
+        fts_left = self.store._conn.execute("SELECT COUNT(*) FROM session_text").fetchone()[0]
+        self.assertEqual(fts_left, 0)
 
 
 if __name__ == "__main__":

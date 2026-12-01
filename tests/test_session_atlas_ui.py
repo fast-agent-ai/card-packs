@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import yaml
@@ -39,6 +41,7 @@ import _session_atlas.launch as launch  # noqa: E402
 import _session_atlas.models as models  # noqa: E402
 import _session_atlas.picker as picker  # noqa: E402
 import _session_atlas.render as render  # noqa: E402
+import _session_atlas.scanner as scanner  # noqa: E402
 import _session_atlas.store as store_mod  # noqa: E402
 
 
@@ -63,6 +66,8 @@ def _make_card(
     worker_count: int = 0,
     terminal_id: str | None = None,
     terminal_active: bool = False,
+    parent_uid: str | None = None,
+    resumable: bool = True,
 ) -> models.SessionCard:
     now = last_activity_ms if last_activity_ms is not None else int(time.time() * 1000)
     resolved_home = home_dir if home_dir is not None else f"{cwd}/.fast-agent"
@@ -90,6 +95,8 @@ def _make_card(
         pinned=pinned,
         forked_from=forked_from,
         worker_count=worker_count,
+        parent_uid=parent_uid,
+        resumable=resumable,
         terminal_id=terminal_id,
         terminal_active=terminal_active,
         state=state,  # type: ignore[arg-type]
@@ -648,7 +655,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             settings=settings,
             session_cwd=self.ws_a,
         )
-        top_items = session_atlas.complete_sessions(ctx_top)
+        top_items = asyncio.run(session_atlas.complete_sessions(ctx_top))
         values = {c.value for c in top_items}
         self.assertIn("dirs", values)
         self.assertIn("ask", values)
@@ -662,7 +669,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             settings=settings,
             session_cwd=self.ws_a,
         )
-        show_items = session_atlas.complete_sessions(ctx_show)
+        show_items = asyncio.run(session_atlas.complete_sessions(ctx_show))
         self.assertIn(self.card_a.session_id, {c.value for c in show_items})
 
         ctx_dirs = SimpleNamespace(
@@ -673,7 +680,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             settings=settings,
             session_cwd=self.ws_a,
         )
-        dirs_items = session_atlas.complete_sessions(ctx_dirs)
+        dirs_items = asyncio.run(session_atlas.complete_sessions(ctx_dirs))
         self.assertIn("30d", {c.value for c in dirs_items})
 
     def test_sessions_command_status_dirs_show(self) -> None:
@@ -691,13 +698,14 @@ class ToolsAndCommandsTests(unittest.TestCase):
             )
         self.assertIn("ARD well-known", res_show.message)
 
-    def test_sessions_command_ask_restores_history_and_filters_hallucinated_ids(self) -> None:
-        class _FakeAgent:
-            def __init__(self, ctx_ref: SimpleNamespace) -> None:
-                self._ctx = ctx_ref
+    def test_sessions_command_ask_uses_toolless_request_params_and_filters_hallucinated_ids(
+        self,
+    ) -> None:
+        captured_calls: list[tuple[object, object]] = []
 
-            async def send(self, prompt: str) -> str:
-                self._ctx.message_history.append("temp-rerank-turn")
+        class _FakeGenerateAgent:
+            async def generate(self, prompt: str, request_params=None, tools=None) -> str:
+                captured_calls.append((request_params, tools))
                 return json.dumps(
                     [
                         {
@@ -714,20 +722,43 @@ class ToolsAndCommandsTests(unittest.TestCase):
                 )
 
         ctx = self._make_ctx("ask where did I work on ARD well-known", is_tui=True)
-        ctx.agent = _FakeAgent(ctx)
+        ctx.agent = _FakeGenerateAgent()
         original = list(ctx.message_history)
 
         res = asyncio.run(session_atlas.sessions_command(ctx))
         self.assertEqual(ctx.message_history, original)
+        self.assertEqual(len(captured_calls), 1)
+        params, tools = captured_calls[0]
+        self.assertIsNotNone(params)
+        self.assertIs(params.use_history, False)
+        self.assertEqual(params.max_iterations, 1)
+        self.assertEqual(tools, [])
         self.assertIn("261130-1000-aaaa", res.markdown)
         self.assertNotIn("hallucinated-9999", res.markdown)
         self.assertEqual(res.buffer_prefill, "/resume 261130-1000-aaaa")
 
-    def test_plugin_yaml_validation(self) -> None:
+        # Send-only agent must NEVER be invoked; fallback cleanly to local FTS5 ranking
+        send_called = False
+
+        class _SendOnlyAgent:
+            async def send(self, prompt: str) -> str:
+                nonlocal send_called
+                send_called = True
+                return "[]"
+
+        ctx2 = self._make_ctx("ask ARD well-known", is_tui=True)
+        ctx2.agent = _SendOnlyAgent()
+        res2 = asyncio.run(session_atlas.sessions_command(ctx2))
+        self.assertFalse(send_called)
+        self.assertIn("261130-1000-aaaa", res2.markdown)
+
+    def test_plugin_yaml_and_host_loaders_contract(self) -> None:
         manifest_path = PLUGIN_DIR / "plugin.yaml"
         data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(data["schema_version"], 3)
         self.assertEqual(data["name"], "session-atlas")
+        self.assertEqual(data["version"], "0.2.0")
+        self.assertEqual(models.PLUGIN_VERSION, "0.2.0")
         self.assertIn("sessions", data["commands"])
         self.assertIn("post_user_turn", data["hooks"])
         self.assertEqual(
@@ -736,14 +767,826 @@ class ToolsAndCommandsTests(unittest.TestCase):
         )
 
         try:
+            from fast_agent.command_actions.loader import (
+                load_plugin_command_action_function,
+                load_plugin_command_completion_function,
+            )
             from fast_agent.plugins.manifest import load_plugin_manifest
+            from fast_agent.plugins.models import PluginPostUserTurnContext
+            from fast_agent.plugins.post_user_turn import load_plugin_post_user_turn_function
         except ImportError:
             return
+
         loaded = load_plugin_manifest(PLUGIN_DIR)
         self.assertEqual(loaded.schema_version, 3)
         self.assertEqual(loaded.name, "session-atlas")
+        self.assertEqual(loaded.version, "0.2.0")
         self.assertIn("sessions", loaded.commands)
         self.assertIsNotNone(loaded.post_user_turn)
+
+        # Load all three host entrypoints through fast-agent's real loaders
+        action_fn = load_plugin_command_action_function(
+            "./session_atlas.py:sessions_command",
+            base_path=PLUGIN_DIR,
+        )
+        completer_fn = load_plugin_command_completion_function(
+            "./session_atlas.py:complete_sessions",
+            base_path=PLUGIN_DIR,
+        )
+        post_turn_fn = load_plugin_post_user_turn_function(
+            f"{PLUGIN_DIR / 'session_atlas.py'}:on_post_user_turn"
+        )
+        self.assertTrue(callable(action_fn))
+        self.assertTrue(callable(completer_fn))
+        self.assertTrue(callable(post_turn_fn))
+
+        # Await the host-loaded async completer
+        settings = SimpleNamespace(
+            plugins=SimpleNamespace(
+                config={"session-atlas": {"db_path": str(self.db_path)}}
+            )
+        )
+        ctx_top = SimpleNamespace(
+            command_name="sessions",
+            arguments="",
+            current_token="",
+            completed_tokens=(),
+            settings=settings,
+            session_cwd=self.ws_a,
+        )
+        items = asyncio.run(completer_fn(ctx_top))
+        self.assertIn("dirs", {c.value for c in items})
+
+        # Verify on_post_user_turn honors ctx.config['data_dir'] from real PluginPostUserTurnContext
+        with tempfile.TemporaryDirectory() as hook_tmp:
+            hook_root = Path(hook_tmp)
+            hook_data_dir = hook_root / "custom-atlas-data"
+            hook_ws = hook_root / "hook-ws"
+            hook_sessions = hook_ws / ".fast-agent" / "sessions"
+            hook_sid = "261201-1500-hook"
+            hook_sdir = hook_sessions / hook_sid
+            hook_sdir.mkdir(parents=True, exist_ok=True)
+            (hook_sdir / "session.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 8,
+                        "name": hook_sid,
+                        "created_at": "2026-12-01T15:00:00Z",
+                        "last_activity": "2026-12-01T15:01:00Z",
+                        "metadata": {"title": "Hook config data_dir check"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            fake_manager = SimpleNamespace(
+                base_dir=hook_sessions,
+                workspace_dir=hook_ws,
+                current_session=SimpleNamespace(info=SimpleNamespace(name=hook_sid)),
+            )
+            hook_ctx = PluginPostUserTurnContext(
+                plugin_name="session-atlas",
+                agent_name="default",
+                turn_usage=(),
+                session_usage=(),
+                config={"data_dir": str(hook_data_dir)},
+                session_id=hook_sid,
+            )
+            with patch(
+                "fast_agent.session.get_active_session_manager",
+                return_value=fake_manager,
+            ):
+                asyncio.run(post_turn_fn(hook_ctx))
+
+            expected_db = hook_data_dir / "atlas.sqlite3"
+            self.assertTrue(expected_db.is_file())
+            with store_mod.AtlasStore(expected_db) as st:
+                found = st.get_session(hook_sid)
+            self.assertIsNotNone(found)
+            self.assertEqual(found.title, "Hook config data_dir check")
+
+    def test_sweep_dry_run_leaves_zero_filesystem_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh_data_dir = Path(tmp) / "never-created-dir"
+            settings = SimpleNamespace(
+                plugins=SimpleNamespace(
+                    config={"session-atlas": {"data_dir": str(fresh_data_dir)}}
+                )
+            )
+            ctx = SimpleNamespace(
+                command_name="sessions",
+                arguments=f"sweep --dry-run --plain {self.ws_a}",
+                agent=None,
+                settings=settings,
+                session_cwd=self.ws_a,
+                context=None,
+                is_tui=False,
+                message_history=[],
+            )
+            res = asyncio.run(session_atlas.sessions_command(ctx))
+            self.assertIn("DRY RUN", res.message)
+            self.assertFalse(fresh_data_dir.exists())
+            self.assertFalse((fresh_data_dir / "atlas.sqlite3").exists())
+
+            # Also verify dry-run against an existing DB does not mutate it
+            with store_mod.AtlasStore(self.db_path) as st:
+                before_total = st.status().sessions_total
+            res2 = asyncio.run(
+                session_atlas.sessions_command(
+                    self._make_ctx(f"sweep --dry-run --plain {self.ws_a}")
+                )
+            )
+            self.assertIn("DRY RUN", res2.message)
+            with store_mod.AtlasStore(self.db_path) as st:
+                after_total = st.status().sessions_total
+            self.assertEqual(before_total, after_total)
+
+    def test_non_resumable_child_session_across_launch_render_tools_and_commands(self) -> None:
+        parent_dir = self.ws_a / ".fast-agent" / "sessions" / self.card_a.session_id
+        child_dir = parent_dir / "children" / "261130-1005-chld"
+        child_dir.mkdir(parents=True, exist_ok=True)
+        (parent_dir / "session.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 8,
+                    "name": self.card_a.session_id,
+                    "created_at": "2026-11-30T10:00:00Z",
+                    "last_activity": "2026-11-30T10:05:00Z",
+                    "metadata": {"title": "ARD well-known endpoint refactor"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (child_dir / "session.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 8,
+                    "name": "261130-1005-chld",
+                    "created_at": "2026-11-30T10:05:00Z",
+                    "last_activity": "2026-11-30T10:06:00Z",
+                    "metadata": {"title": "Nested worker subagent"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with store_mod.AtlasStore(self.db_path) as st:
+            session_atlas.scanner.scan_home(st, self.ws_a / ".fast-agent", workspace_dir=self.ws_a)
+            child_card = st.get_session("261130-1005-chld")
+        self.assertIsNotNone(child_card)
+        assert child_card is not None
+        self.assertIsNotNone(child_card.parent_uid)
+
+        # 1. launch.plan_actions must omit all resume/pane/copy options
+        opts = launch.plan_actions(
+            child_card,
+            current_home=str(self.ws_a / ".fast-agent"),
+            herdr_available=True,
+            tmux_available=True,
+        )
+        actions = [o.action for o in opts]
+        self.assertEqual(actions[0], "show_summary")
+        self.assertIn("non-resumable", opts[0].label.lower())
+        self.assertIn(self.card_a.session_id, opts[0].detail)
+        self.assertIn("insert_reference", actions)
+        for forbidden in ("prefill_resume", "open_herdr_pane", "open_tmux_window", "copy_command"):
+            self.assertNotIn(forbidden, actions)
+
+        # 2. render_session_detail_card and render_sessions_markdown omit --resume
+        detail_str = render.render_session_detail_card(
+            child_card,
+            resume_cmd=None,
+            color=False,
+        )
+        self.assertIn("non-resumable child session", detail_str)
+        self.assertIn(self.card_a.session_id, detail_str)
+        self.assertNotIn("--resume 261130-1005-chld", detail_str)
+
+        md_str = render.render_sessions_markdown(
+            [models.SearchHit(card=child_card, score=10.0)],
+            parsed=models.ParsedQuery(raw="nested"),
+            current_home=str(self.ws_a / ".fast-agent"),
+        )
+        self.assertIn("non-resumable child session", md_str)
+        self.assertNotIn("/resume 261130-1005-chld", md_str)
+
+        # 3. atlas_tools.sessions_search & sessions_open
+        ctx = SimpleNamespace(
+            config={"db_path": str(self.db_path)},
+            session_cwd=self.ws_a,
+            context=None,
+        )
+        with patch.object(launch, "probe_live_sessions", return_value={}):
+            s_res = asyncio.run(
+                atlas_tools.sessions_search(ctx, query="Nested worker subagent", include_workers=True)
+            )
+        child_hits = [r for r in s_res["results"] if r["session_id"] == "261130-1005-chld"]
+        self.assertEqual(len(child_hits), 1)
+        self.assertFalse(child_hits[0]["resumable"])
+        self.assertIsNone(child_hits[0]["resume_command"])
+        self.assertIsNone(child_hits[0]["shell_command"])
+
+        open_res = asyncio.run(atlas_tools.sessions_open(ctx, "261130-1005-chld"))
+        self.assertEqual(open_res["status"], "non_resumable")
+        self.assertEqual(open_res["parent_session_id"], self.card_a.session_id)
+        self.assertIsNone(open_res["resume_command"])
+        self.assertIsNone(open_res["shell_command"])
+
+        # 4. /sessions open <child_id> falls back to show_summary without --resume
+        with patch.object(launch, "probe_live_sessions", return_value={}):
+            cmd_open = asyncio.run(
+                session_atlas.sessions_command(self._make_ctx("open 261130-1005-chld"))
+            )
+        self.assertIn("non-resumable child session", cmd_open.message)
+        self.assertNotIn("--resume 261130-1005-chld", cmd_open.message)
+
+    def test_probe_live_sessions_label_requires_lock_when_locks_dir_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_dir = Path(tmp) / "proj" / ".fast-agent"
+            locks_dir = home_dir / "sessions" / ".locks"
+            locks_dir.mkdir(parents=True, exist_ok=True)
+
+            # Session B now owns the lock after an in-pane /resume from A -> B
+            (locks_dir / "261201-1200-sessB-0123456789ab.owner.json").write_text(
+                json.dumps(
+                    {
+                        "session_id": "261201-1200-sessB",
+                        "host": socket.gethostname(),
+                        "pid": os.getpid(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            card_a = _make_card(
+                "261201-1100-sessA",
+                home_dir=str(home_dir),
+                terminal_id="t9ab",
+                terminal_active=True,
+                last_activity_ms=1000,
+            )
+            card_b = _make_card(
+                "261201-1200-sessB",
+                home_dir=str(home_dir),
+                terminal_id="t9ab",
+                terminal_active=True,
+                last_activity_ms=2000,
+            )
+            # Pane still carries stale launch-time label session=261201-1100-sessA
+            info = models.LiveTerminalInfo(
+                terminal_id="t9ab",
+                where="ws / 1",
+                cwd=str(home_dir.parent),
+                status="working",
+            )
+            snapshot = ({"t9ab": info}, {"261201-1100-sessA": info})
+            live_map = launch.probe_live_sessions([card_a, card_b], snapshot=snapshot)
+            self.assertNotIn(card_a.uid, live_map)
+            self.assertIn(card_b.uid, live_map)
+            self.assertEqual(live_map[card_b.uid].terminal_id, "t9ab")
+
+    def test_dirs_browse_carries_window_and_all_flags(self) -> None:
+        captured_states: list[picker.SessionBrowserState] = []
+
+        async def _fake_run_browser(state, **kwargs):
+            captured_states.append(state)
+            # Also invoke on_query_change to verify dir reload preserves window/flags
+            kwargs["on_query_change"](state)
+            return None
+
+        ctx = self._make_ctx("dirs 7d --all --browse", is_tui=True)
+        with (
+            patch.object(launch, "fetch_live_terminal_snapshot", return_value=({}, {})),
+            patch.object(picker, "run_session_browser", side_effect=_fake_run_browser),
+        ):
+            res = asyncio.run(session_atlas.sessions_command(ctx))
+
+        self.assertEqual(res.message, "Session browser closed.")
+        self.assertEqual(len(captured_states), 1)
+        st = captured_states[0]
+        self.assertEqual(st.scope, "dirs")
+        self.assertIsNotNone(st.dirs_since_ms)
+        self.assertEqual(st.dirs_window_label, "7d")
+        self.assertTrue(st.show_hidden_dirs)
+        self.assertTrue(st.include_workers)
+
+    def test_round2_regressions_status_dry_run_copy_and_drilldown(self) -> None:
+        import sqlite3
+
+        # 1. /sessions status on a missing DB must NOT create the DB file
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_db = Path(tmp) / "fresh" / "atlas.sqlite3"
+            ctx_missing = SimpleNamespace(
+                arguments="status --plain",
+                config={"db_path": str(missing_db)},
+                session_cwd=Path(tmp),
+                is_tui=False,
+                message_history=[],
+                agent=None,
+                context=None,
+            )
+            res_missing = asyncio.run(session_atlas.sessions_command(ctx_missing))
+            self.assertFalse(missing_db.exists())
+            self.assertIn("0", res_missing.message)
+
+            # 2. /sessions status and sweep --dry-run on an incompatible v1 DB must NOT mutate it
+            v1_db = Path(tmp) / "v1" / "atlas.sqlite3"
+            v1_db.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(v1_db))
+            conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '1')")
+            conn.execute("INSERT INTO meta (key, value) VALUES ('sentinel', 'keep-me')")
+            conn.commit()
+            conn.close()
+
+            ctx_v1_status = SimpleNamespace(
+                arguments="status --plain",
+                config={"db_path": str(v1_db)},
+                session_cwd=Path(tmp),
+                is_tui=False,
+                message_history=[],
+                agent=None,
+                context=None,
+            )
+            res_v1_status = asyncio.run(session_atlas.sessions_command(ctx_v1_status))
+            self.assertIn(str(v1_db), res_v1_status.message)
+
+            ctx_v1_sweep = SimpleNamespace(
+                arguments=f"sweep {tmp} --dry-run --plain",
+                config={"db_path": str(v1_db)},
+                session_cwd=Path(tmp),
+                is_tui=False,
+                message_history=[],
+                agent=None,
+                context=None,
+            )
+            res_v1_sweep = asyncio.run(session_atlas.sessions_command(ctx_v1_sweep))
+            self.assertIn("DRY RUN", res_v1_sweep.message)
+
+            conn2 = sqlite3.connect(str(v1_db))
+            meta_rows = dict(conn2.execute("SELECT key, value FROM meta").fetchall())
+            conn2.close()
+            self.assertEqual(meta_rows, {"schema_version": "1", "sentinel": "keep-me"})
+
+        # 3. copy_action() returns None for non-resumable child or pruned sessions
+        child_card = _make_card(
+            "261130-1005-chld",
+            parent_uid=self.card_a.uid,
+            resumable=False,
+            kind="worker",
+        )
+        pruned_card = _make_card("261130-1006-prnd", state="pruned")
+        st_child = picker.SessionBrowserState(hits=[models.SearchHit(card=child_card, score=1.0)])
+        self.assertIsNone(st_child.copy_action())
+        st_pruned = picker.SessionBrowserState(hits=[models.SearchHit(card=pruned_card, score=1.0)])
+        self.assertIsNone(st_pruned.copy_action())
+
+        # 4. _build_query_loader preserves dirs_since_ms and include_all_kinds when drilled
+        captured_state: list[picker.SessionBrowserState] = []
+
+        async def _fake_run_browser(state, **kwargs):
+            state.drill_into_current_dir()
+            kwargs["on_query_change"](state)
+            captured_state.append(state)
+
+        ctx_drill = self._make_ctx("dirs 7d --all --browse", is_tui=True)
+        with (
+            patch.object(launch, "fetch_live_terminal_snapshot", return_value=({}, {})),
+            patch.object(picker, "run_session_browser", side_effect=_fake_run_browser),
+        ):
+            asyncio.run(session_atlas.sessions_command(ctx_drill))
+
+        self.assertEqual(len(captured_state), 1)
+        drilled = captured_state[0]
+        self.assertIsNotNone(drilled.drilled_cwd)
+        self.assertEqual(drilled.parsed.since_ms, drilled.dirs_since_ms)
+        self.assertTrue(drilled.parsed.include_all_kinds)
+
+
+class InteractiveDeleteAndPinTests(unittest.TestCase):
+    def _dispatch_key(self, browser: picker._SessionBrowser, key: str, data: str | None = None) -> tuple[bool, Any]:
+        """Dispatch a single prompt_toolkit key binding without a TTY."""
+        from prompt_toolkit.key_binding.key_processor import KeyPress
+        from prompt_toolkit.keys import KEY_ALIASES, Keys
+
+        exited = False
+        exit_result: Any = None
+
+        class _FakeApp:
+            def exit(self, result: Any = None) -> None:
+                nonlocal exited, exit_result
+                exited = True
+                exit_result = result
+
+            def invalidate(self) -> None:
+                pass
+
+        class _FakeEvent:
+            def __init__(self, d: str) -> None:
+                self.data = d
+                self.app = _FakeApp()
+
+        kb = browser.app.key_bindings
+        resolved_key: Any = KEY_ALIASES.get(key, key)
+        if isinstance(resolved_key, str) and len(resolved_key) > 1:
+            resolved_key = Keys(resolved_key)
+        kp = KeyPress(resolved_key, data if data is not None else key)
+        matches = kb.get_bindings_for_keys((kp.key,))
+        self.assertTrue(matches, f"No binding matched key={key!r}")
+        matches[-1].call(_FakeEvent(kp.data))
+        return exited, exit_result
+
+    def test_mark_delete_guards_red_styling_search_focus_and_esc_safety(self) -> None:
+        now = int(time.time() * 1000)
+        normal = _make_card("261201-1000-norm", cwd="/tmp/ws/a", last_activity_ms=now - 1000)
+        pinned = _make_card("261201-1001-pinn", cwd="/tmp/ws/a", pinned=True, last_activity_ms=now - 2000)
+        active = _make_card("261201-1002-actv", cwd="/tmp/ws/a", last_activity_ms=now - 3000)
+        live = _make_card("261201-1003-live", cwd="/tmp/ws/a", last_activity_ms=now - 4000)
+        child = _make_card(
+            "261201-1004-chld",
+            cwd="/tmp/ws/a",
+            parent_uid=normal.uid,
+            kind="worker",
+            resumable=False,
+            last_activity_ms=now - 5000,
+        )
+        pruned = _make_card("261201-1005-prnd", cwd="/tmp/ws/b", state="pruned", last_activity_ms=now - 6000)
+
+        hits = [
+            models.SearchHit(card=normal, score=10.0),
+            models.SearchHit(card=pinned, score=9.0),
+            models.SearchHit(card=active, score=8.0),
+            models.SearchHit(
+                card=live,
+                score=7.0,
+                live_terminal=models.LiveTerminalInfo(terminal_id="t99", where="ws / 1"),
+            ),
+            models.SearchHit(card=child, score=6.0),
+            models.SearchHit(card=pruned, score=5.0),
+        ]
+        state = picker.SessionBrowserState(
+            hits=hits,
+            current_home=active.home_dir,
+            current_session_id=active.session_id,
+            drilled_from_dirs=True,
+            drilled_cwd="/tmp/ws/a",
+        )
+        delete_called = False
+
+        def _on_delete(cards):
+            nonlocal delete_called
+            delete_called = True
+            return {}
+
+        browser = picker._SessionBrowser(
+            state,
+            on_query_change=lambda st: None,
+            on_confirm_delete=_on_delete,
+        )
+
+        # Default mode is LIST mode (search_focused=False)
+        self.assertFalse(state.search_focused)
+
+        # Press 'd' on normal -> marked, stays on row, rendered red with ✗
+        self._dispatch_key(browser, "d")
+        self.assertIn(normal.uid, state.marked_for_delete)
+        self.assertEqual(state.cursor, 0)
+        row_frags = browser._render_rows()
+        self.assertTrue(
+            any(style == "class:marked-delete-selected" and "❯✗" in text for style, text in row_frags)
+        )
+        preview_frags = browser._render_preview()
+        self.assertTrue(
+            any(style == "class:marked-delete" and "MARKED FOR DELETE" in text for style, text in preview_frags)
+        )
+
+        # Guards: pinned, active, live, child cannot be marked
+        state.cursor = 1  # pinned
+        self._dispatch_key(browser, "d")
+        self.assertNotIn(pinned.uid, state.marked_for_delete)
+        self.assertIn("Pinned", state.status_notice)
+
+        state.cursor = 2  # active
+        self._dispatch_key(browser, "d")
+        self.assertNotIn(active.uid, state.marked_for_delete)
+        self.assertIn("active/live", state.status_notice)
+
+        state.cursor = 3  # live
+        self._dispatch_key(browser, "d")
+        self.assertNotIn(live.uid, state.marked_for_delete)
+        self.assertIn("active/live", state.status_notice)
+
+        state.cursor = 4  # child
+        self._dispatch_key(browser, "d")
+        self.assertNotIn(child.uid, state.marked_for_delete)
+        self.assertIn("Child", state.status_notice)
+
+        # Pruned ghost CAN be marked
+        state.cursor = 5
+        self._dispatch_key(browser, "d")
+        self.assertIn(pruned.uid, state.marked_for_delete)
+        self.assertIn("purge from index", state.status_notice)
+
+        # Marks persist across scope changes and show hidden count in header
+        state.set_scope("here")
+        header_frags = browser._render_header()
+        self.assertTrue(
+            any(style == "class:marked-delete" and "2 marked" in text and "1 hidden" in text for style, text in header_frags)
+        )
+        state.set_scope("all")
+
+        # '/' enters search mode: typing 'd' and 'p' edits query instead of marking/pinning
+        self._dispatch_key(browser, "/")
+        self.assertTrue(state.search_focused)
+        self._dispatch_key(browser, "d")
+        self._dispatch_key(browser, "p")
+        self.assertEqual(state.query, "dp")
+        self.assertIn(normal.uid, state.marked_for_delete)
+        # Enter exits search mode keeping query
+        self._dispatch_key(browser, "enter")
+        self.assertFalse(state.search_focused)
+        self.assertEqual(state.query, "dp")
+
+        # 'x' opens confirm, 'n' cancels keeping marks
+        self._dispatch_key(browser, "x")
+        self.assertTrue(state.confirm_delete_open)
+        self.assertIn("Confirm Delete", browser._preview_title())
+        self._dispatch_key(browser, "n")
+        self.assertFalse(state.confirm_delete_open)
+        self.assertEqual(len(state.marked_for_delete), 2)
+        self.assertFalse(delete_called)
+
+        # 'Esc' in LIST mode with marked items exits IMMEDIATELY without deleting (even when drilled_from_dirs=True)
+        exited, result = self._dispatch_key(browser, "escape")
+        self.assertTrue(exited)
+        self.assertIsNone(result)
+        self.assertFalse(delete_called)
+
+    def test_pin_toggle_and_confirm_delete_disk_ghost_and_busy(self) -> None:
+        from fast_agent.session.session_manager import SessionManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "proj"
+            ws.mkdir(parents=True, exist_ok=True)
+            home = ws / ".fast-agent"
+            db_path = Path(tmp) / "atlas.sqlite3"
+            now = int(time.time() * 1000)
+
+            seed_mgr = SessionManager(
+                cwd=ws,
+                home_override=home,
+                respect_env_override=False,
+                surface="test-seed",
+                retain_multiple=True,
+            )
+            sess_idle = seed_mgr.create_session_with_id("261201-1000-pinn", metadata={"title": "Idle pin target"})
+            sess_del = seed_mgr.create_session_with_id("261201-1001-delt", metadata={"title": "Delete target"})
+            sdir_idle = sess_idle.directory
+            sdir_del = sess_del.directory
+            seed_mgr.close()
+
+            # Real active SessionManager holding exclusive owner lease on 261201-1002-busy
+            active_mgr = SessionManager(
+                cwd=ws,
+                home_override=home,
+                respect_env_override=False,
+                surface="test-active",
+            )
+            sess_busy = active_mgr.create_session_with_id("261201-1002-busy", metadata={"title": "Active target"})
+            sdir_busy = sess_busy.directory
+
+            try:
+                cards = [
+                    _make_card("261201-1000-pinn", cwd=str(ws), home_dir=str(home), last_activity_ms=now - 1000),
+                    _make_card("261201-1001-delt", cwd=str(ws), home_dir=str(home), last_activity_ms=now - 2000),
+                    _make_card("261201-1002-busy", cwd=str(ws), home_dir=str(home), last_activity_ms=now - 3000),
+                    _make_card("261201-1003-ghst", cwd=str(ws), home_dir=str(home), state="pruned", last_activity_ms=now - 4000),
+                ]
+
+                with store_mod.AtlasStore(db_path) as store:
+                    store.upsert_bundles(
+                        [
+                            models.IndexedSessionBundle(
+                                card=c,
+                                text=models.SessionTextPayload(
+                                    uid=c.uid,
+                                    title_text=c.title,
+                                    prompts_text="",
+                                    replies_text="",
+                                    place_text=str(ws),
+                                ),
+                            )
+                            for c in cards
+                        ]
+                    )
+
+                    state = picker.SessionBrowserState(
+                        hits=[models.SearchHit(card=c, score=10.0) for c in cards],
+                        current_home=str(home),
+                        current_session_id="261201-1002-busy",
+                    )
+
+                    def _reload(st: picker.SessionBrowserState) -> None:
+                        st.hits = store.search(models.ParsedQuery(raw=""))
+
+                    browser = picker._SessionBrowser(
+                        state,
+                        on_query_change=_reload,
+                        on_toggle_pin=lambda card, new_p: launch.toggle_session_pin(
+                            card,
+                            new_pinned=new_p,
+                            store=store,
+                            active_session_manager=active_mgr,
+                        ),
+                        on_confirm_delete=lambda marked: {
+                            c.uid: launch.delete_or_prune_session(
+                                c,
+                                store=store,
+                                current_home=str(home),
+                                current_session_id="261201-1002-busy",
+                            )
+                            for c in marked
+                        },
+                    )
+
+                    # 1a. Press 'p' on idle session -> persists via temporary SessionManager and releases owner lock!
+                    state.cursor = 0
+                    self._dispatch_key(browser, "p")
+                    self.assertTrue(state.hits[0].card.pinned)
+                    disk_meta_idle = json.loads((sdir_idle / "session.json").read_text(encoding="utf-8"))
+                    self.assertTrue(disk_meta_idle["metadata"].get("pinned"))
+                    locks_dir = home / "sessions" / ".locks"
+                    owner_files = list(locks_dir.glob("*261201-1000-pinn*.owner.json"))
+                    self.assertEqual(owner_files, [])
+
+                    # 1b. Press 'p' on the currently active session owned by active_mgr -> succeeds without SessionBusyError!
+                    state.cursor = 2
+                    self._dispatch_key(browser, "p")
+                    self.assertTrue(state.hits[2].card.pinned)
+                    self.assertTrue(active_mgr.current_session.info.metadata.get("pinned"))
+                    disk_meta_busy = json.loads((sdir_busy / "session.json").read_text(encoding="utf-8"))
+                    self.assertTrue(disk_meta_busy["metadata"].get("pinned"))
+                    # Unpin busy session again so we can test busy guard below
+                    self._dispatch_key(browser, "p")
+                    self.assertFalse(state.hits[2].card.pinned)
+                    self.assertFalse(active_mgr.current_session.info.metadata.get("pinned"))
+
+                    # 2. Guard: cannot pin pruned ghost
+                    state.cursor = 3
+                    self._dispatch_key(browser, "p")
+                    self.assertIn("Pruned", state.status_notice)
+
+                    # 3. Mark disk session + ghost + inject busy session into marked_for_delete
+                    state.cursor = 1
+                    self._dispatch_key(browser, "d")
+                    state.cursor = 3
+                    self._dispatch_key(browser, "d")
+                    state.marked_for_delete[cards[2].uid] = cards[2]
+
+                    # Guard: cannot pin a session currently marked for delete
+                    state.cursor = 1
+                    self._dispatch_key(browser, "p")
+                    self.assertIn("Marked for delete", state.status_notice)
+
+                    # 4. Confirm delete with 'x' then 'y'
+                    self._dispatch_key(browser, "x")
+                    self.assertTrue(state.confirm_delete_open)
+                    self._dispatch_key(browser, "y")
+                    self.assertFalse(state.confirm_delete_open)
+
+                    # Disk session deleted from disk + AtlasStore; ghost purged; busy skipped & kept marked
+                    self.assertFalse(sdir_del.exists())
+                    self.assertIsNone(store.get_session(cards[1].uid))
+                    self.assertIsNone(store.get_session(cards[3].uid))
+                    self.assertTrue(sdir_busy.exists())
+                    self.assertIsNotNone(store.get_session(cards[2].uid))
+                    self.assertIn(cards[2].uid, state.marked_for_delete)
+                    self.assertNotIn(cards[1].uid, state.marked_for_delete)
+                    self.assertNotIn(cards[3].uid, state.marked_for_delete)
+                    self.assertIn("Deleted 1", state.status_notice)
+                    self.assertIn("purged 1", state.status_notice)
+                    self.assertIn("1 skipped", state.status_notice)
+
+                    # 5. Pressing Esc closes without deleting busy session, and idle pin remains persisted
+                    exited, result = self._dispatch_key(browser, "escape")
+                    self.assertTrue(exited)
+                    self.assertIsNone(result)
+                    self.assertTrue(sdir_busy.exists())
+                    stored_pin_after = store.get_session(cards[0].uid)
+                    assert stored_pin_after is not None
+                    self.assertTrue(stored_pin_after.pinned)
+            finally:
+                active_mgr.close()
+
+    def test_mutation_safety_backup_dir_external_lock_and_stale_pin(self) -> None:
+        from fast_agent.session.session_manager import SessionManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "proj"
+            ws.mkdir(parents=True, exist_ok=True)
+            home = ws / ".fast-agent"
+            db_path = Path(tmp) / "atlas.sqlite3"
+
+            mgr = SessionManager(
+                cwd=ws,
+                home_override=home,
+                respect_env_override=False,
+                surface="test-seed",
+                retain_multiple=True,
+            )
+            orig = mgr.create_session_with_id("261201-1200-orig", metadata={"title": "Original"})
+            stale_pin_sess = mgr.create_session_with_id("261201-1201-stpn", metadata={"title": "Later pinned"})
+            orig_dir = orig.directory
+            stale_dir = stale_pin_sess.directory
+            mgr.close()
+
+            # Copy original directory to <id>-backup (JSON inside still says session_id == 261201-1200-orig!)
+            backup_dir = orig_dir.parent / "261201-1200-orig-backup"
+            shutil.copytree(orig_dir, backup_dir)
+
+            with store_mod.AtlasStore(db_path) as store:
+                scanner.scan_home(store, home, workspace_dir=ws)
+                all_hits = store.search(models.ParsedQuery(raw=""))
+                by_dir = {Path(h.card.session_dir).resolve(): h.card for h in all_hits}
+                orig_card = by_dir[orig_dir.resolve()]
+                backup_card = by_dir[backup_dir.resolve()]
+                stale_card = by_dir[stale_dir.resolve()]
+                self.assertEqual(backup_card.session_id, "261201-1200-orig")
+                self.assertNotEqual(backup_card.uid, orig_card.uid)
+
+                # 1. Selecting backup_card for pin or delete MUST refuse and NEVER touch orig_dir!
+                ok_pin, pin_msg = launch.toggle_session_pin(backup_card, new_pinned=True, store=store)
+                self.assertFalse(ok_pin)
+                self.assertIn("Non-canonical", pin_msg)
+                del_res = launch.delete_or_prune_session(backup_card, store=store)
+                self.assertEqual(del_res, "error")
+                self.assertTrue(orig_dir.exists())
+                self.assertTrue(backup_dir.exists())
+                self.assertIsNotNone(store.get_session(orig_card.uid))
+                self.assertIsNotNone(store.get_session(backup_card.uid))
+
+                # 2. Session owned by another live SessionManager cannot be pinned or deleted
+                other_mgr = SessionManager(
+                    cwd=ws,
+                    home_override=home,
+                    respect_env_override=False,
+                    surface="other-terminal",
+                )
+                try:
+                    loaded = other_mgr.load_session("261201-1200-orig")
+                    self.assertIsNotNone(loaded)
+                    ok_busy_pin, busy_msg = launch.toggle_session_pin(orig_card, new_pinned=True, store=store)
+                    self.assertFalse(ok_busy_pin)
+                    self.assertIn("active", busy_msg)
+                    self.assertEqual(launch.delete_or_prune_session(orig_card, store=store), "busy")
+                    self.assertTrue(orig_dir.exists())
+                finally:
+                    other_mgr.close()
+
+                # 3. Stale mark protection: stale_card marked while unpinned, then pinned externally before confirm
+                state = picker.SessionBrowserState(hits=[models.SearchHit(card=stale_card, score=10.0)])
+                self.assertTrue(state.toggle_mark_delete())
+                ext_mgr = SessionManager(
+                    cwd=ws,
+                    home_override=home,
+                    respect_env_override=False,
+                    surface="ext-pin",
+                )
+                try:
+                    ext_sess = ext_mgr.get_session("261201-1201-stpn")
+                    assert ext_sess is not None
+                    ext_sess.set_pinned(True)
+                finally:
+                    ext_mgr.close()
+
+                outcome = launch.delete_or_prune_session(stale_card, store=store)
+                self.assertEqual(outcome, "pinned")
+                self.assertTrue(stale_dir.exists())
+                summary = state.apply_delete_outcomes({stale_card.uid: outcome})
+                self.assertIn("skipped (pinned)", summary)
+                self.assertNotIn(stale_card.uid, state.marked_for_delete)
+                self.assertTrue(state.hits[0].card.pinned)
+
+                # 4. Import failure fails closed for disk mutations, while pruned ghost purge still works
+                ghost_card = _make_card("261201-1299-ghst", cwd=str(ws), home_dir=str(home), state="pruned")
+                store.upsert_bundles(
+                    [
+                        models.IndexedSessionBundle(
+                            card=ghost_card,
+                            text=models.SessionTextPayload(
+                                uid=ghost_card.uid,
+                                title_text="ghost",
+                                prompts_text="",
+                                replies_text="",
+                                place_text=str(ws),
+                            ),
+                        )
+                    ]
+                )
+                with patch.dict(sys.modules, {"fast_agent.session.session_manager": None}):
+                    ok_imp, _ = launch.toggle_session_pin(orig_card, new_pinned=True, store=store)
+                    self.assertFalse(ok_imp)
+                    self.assertEqual(launch.delete_or_prune_session(orig_card, store=store), "error")
+                    self.assertTrue(orig_dir.exists())
+                    self.assertEqual(launch.delete_or_prune_session(ghost_card, store=store), "purged")
+                    self.assertIsNone(store.get_session(ghost_card.uid))
 
 
 if __name__ == "__main__":

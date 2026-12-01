@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import datetime as _dt
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -17,11 +17,18 @@ from prompt_toolkit.application import Application
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.layout import DynamicContainer, HSplit, Layout, ScrollOffsets, VSplit, Window
+from prompt_toolkit.layout import (
+    DynamicContainer,
+    HSplit,
+    Layout,
+    ScrollOffsets,
+    VSplit,
+    Window,
+)
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.margins import ScrollbarMargin
-from prompt_toolkit.styles import Style
+from prompt_toolkit.styles import Style, merge_styles
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
@@ -46,7 +53,7 @@ from .render import (
 
 if TYPE_CHECKING:
     import threading
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from prompt_toolkit.formatted_text import StyleAndTextTuples
     from prompt_toolkit.key_binding import KeyPressEvent
@@ -68,13 +75,21 @@ _FALLBACK_STYLE_MAP: dict[str, str] = {
 }
 
 
-def _build_style() -> Style:
+_EXTRA_STYLE_MAP: dict[str, str] = {
+    "marked-delete": "ansired",
+    "marked-delete-selected": "reverse ansired bold",
+    "marked-delete-child": "ansired",
+}
+
+
+def _build_style() -> Any:
+    extra = Style.from_dict(_EXTRA_STYLE_MAP)
     try:
         from fast_agent.ui.picker_theme import build_picker_style
 
-        return build_picker_style()
+        return merge_styles([build_picker_style(), extra])
     except ImportError:
-        return Style.from_dict(_FALLBACK_STYLE_MAP)
+        return merge_styles([Style.from_dict(_FALLBACK_STYLE_MAP), extra])
 
 
 def _same_path(a: str | None, b: str | None) -> bool:
@@ -156,6 +171,9 @@ class SessionBrowserState:
     include_workers: bool = False
     sort_mode: Literal["relevance", "recency"] = "relevance"
     parsed: ParsedQuery = field(default_factory=lambda: ParsedQuery(raw=""))
+    search_focused: bool = False
+    marked_for_delete: dict[str, SessionCard] = field(default_factory=dict)
+    confirm_delete_open: bool = False
     action_menu_open: bool = False
     action_cursor: int = 0
     action_options: list[LaunchOption] = field(default_factory=list)
@@ -163,6 +181,8 @@ class SessionBrowserState:
     drilled_cwd: str | None = None
     drilled_label: str = ""
     show_hidden_dirs: bool = False
+    dirs_since_ms: int | None = None
+    dirs_window_label: str = ""
     refresh_updated: int = 0
     status_notice: str = ""
     current_home: str | None = None
@@ -377,6 +397,129 @@ class SessionBrowserState:
         self.action_menu_open = False
         self.action_cursor = 0
 
+    def is_marked_for_delete(self, card: SessionCard) -> bool:
+        return card.uid in self.marked_for_delete or (
+            card.parent_uid is not None and card.parent_uid in self.marked_for_delete
+        )
+
+    def focus_search(self) -> None:
+        self.action_menu_open = False
+        self.confirm_delete_open = False
+        self.search_focused = True
+        self.status_notice = ""
+
+    def blur_search(self) -> None:
+        self.search_focused = False
+
+    def toggle_mark_delete(self) -> bool:
+        if self.scope == "dirs":
+            self.status_notice = "Open a directory first to mark sessions."
+            return False
+        hit = self.current_hit
+        if hit is None:
+            return False
+        card = hit.card
+        if card.uid in self.marked_for_delete:
+            self.marked_for_delete.pop(card.uid, None)
+            self.status_notice = f"Unmarked: {card.session_id}"
+            return False
+        is_active = (
+            bool(self.current_session_id)
+            and card.session_id == self.current_session_id
+            and _same_path(card.home_dir, self.current_home)
+        )
+        if is_active or hit.live_terminal is not None:
+            self.status_notice = "Cannot delete an active/live session."
+            return False
+        if card.pinned:
+            self.status_notice = "Pinned session — press p to unpin first."
+            return False
+        if card.parent_uid is not None and card.state != "pruned":
+            self.status_notice = "Child subagent session — mark its parent session instead."
+            return False
+        self.marked_for_delete[card.uid] = card
+        if card.state == "pruned":
+            self.status_notice = "Marked to purge from index (press x to confirm)."
+        else:
+            self.status_notice = "Marked for delete (press x to confirm, Esc closes safely)."
+        return True
+
+    def can_toggle_pin(self) -> tuple[bool, SessionCard | None, str]:
+        if self.scope == "dirs":
+            return False, None, "Open a directory first to pin sessions."
+        hit = self.current_hit
+        if hit is None:
+            return False, None, ""
+        card = hit.card
+        if card.uid in self.marked_for_delete:
+            return False, card, "Marked for delete — press d to unmark first."
+        if card.state == "pruned":
+            return False, card, "Pruned session — directory no longer exists on disk."
+        if card.parent_uid is not None:
+            return False, card, "Child subagent sessions cannot be pinned directly."
+        return True, card, ""
+
+    def apply_pin_result(self, uid: str, new_pinned: bool, *, notice: str = "") -> None:
+        for hit in self.hits:
+            if hit.card.uid == uid:
+                hit.card = replace(hit.card, pinned=new_pinned)
+        if notice:
+            self.status_notice = notice
+
+    def open_delete_confirm(self) -> bool:
+        if not self.marked_for_delete:
+            self.status_notice = "Nothing marked — press d on sessions to mark for delete."
+            return False
+        self.action_menu_open = False
+        self.search_focused = False
+        self.confirm_delete_open = True
+        self.status_notice = ""
+        return True
+
+    def close_delete_confirm(self, *, notice: str = "") -> None:
+        self.confirm_delete_open = False
+        if notice:
+            self.status_notice = notice
+
+    def apply_delete_outcomes(self, outcomes: Mapping[str, str]) -> str:
+        deleted_n = 0
+        purged_n = 0
+        busy_n = 0
+        pinned_n = 0
+        err_n = 0
+        for uid, outcome in outcomes.items():
+            if outcome == "deleted":
+                deleted_n += 1
+                self.marked_for_delete.pop(uid, None)
+            elif outcome == "purged":
+                purged_n += 1
+                self.marked_for_delete.pop(uid, None)
+            elif outcome == "pinned":
+                pinned_n += 1
+                self.marked_for_delete.pop(uid, None)
+                for hit in self.hits:
+                    if hit.card.uid == uid:
+                        hit.card = replace(hit.card, pinned=True)
+            elif outcome == "busy":
+                busy_n += 1
+            else:
+                err_n += 1
+        self.confirm_delete_open = False
+        parts: list[str] = []
+        if deleted_n:
+            parts.append(f"Deleted {deleted_n} session(s)")
+        if purged_n:
+            parts.append(f"{'Purged' if not parts else 'purged'} {purged_n} ghost(s)")
+        if pinned_n:
+            parts.append(f"{pinned_n} skipped (pinned)")
+        if busy_n:
+            parts.append(f"{busy_n} skipped (active/busy)")
+        if err_n:
+            parts.append(f"{err_n} failed")
+        summary = " · ".join(parts) if parts else "No sessions deleted."
+        self.status_notice = summary
+        return summary
+
     def selected_action(self) -> BrowserSelection | None:
         hit = self.current_hit
         if hit is None:
@@ -396,6 +539,8 @@ class SessionBrowserState:
         for opt in self.current_launch_options():
             if opt.action == "copy_command":
                 return BrowserSelection(card=hit.card, option=opt)
+        if hit.card.parent_uid is not None or not hit.card.resumable or hit.card.state == "pruned":
+            return None
         _, shell_cmd = build_resume_command(hit.card, launch_prefix=self.launch_prefix)
         return BrowserSelection(
             card=hit.card,
@@ -446,12 +591,16 @@ class _SessionBrowser:
         *,
         on_query_change: Callable[[SessionBrowserState], None],
         on_toggle_hide_dir: Callable[[DirSummary], bool] | None = None,
+        on_toggle_pin: Callable[[SessionCard, bool], tuple[bool, str]] | None = None,
+        on_confirm_delete: Callable[[Sequence[SessionCard]], dict[str, str]] | None = None,
         on_background_refresh: Callable[[], Awaitable[int]] | None = None,
         refresh_stop_event: threading.Event | None = None,
     ) -> None:
         self.state = state
         self._on_query_change = on_query_change
         self._on_toggle_hide_dir = on_toggle_hide_dir
+        self._on_toggle_pin = on_toggle_pin
+        self._on_confirm_delete = on_confirm_delete
         self._on_background_refresh = on_background_refresh
         self._refresh_stop_event = refresh_stop_event
         self._refresh_task: asyncio.Task[None] | None = None
@@ -548,12 +697,18 @@ class _SessionBrowser:
 
     def _list_title(self) -> str:
         if self.state.scope == "dirs":
-            suffix = " +hidden" if self.state.show_hidden_dirs else ""
-            return f"Directories ({len(self.state.visible_dirs)}){suffix}"
+            parts = [f"Directories ({len(self.state.visible_dirs)})"]
+            if self.state.dirs_window_label:
+                parts.append(self.state.dirs_window_label)
+            if self.state.show_hidden_dirs:
+                parts.append("+hidden")
+            return " ".join(parts)
         suffix = " +workers" if self.state.include_workers else ""
         return f"Sessions · {self.state.scope} ({len(self.state.visible_hits)}){suffix}"
 
     def _preview_title(self) -> str:
+        if self.state.confirm_delete_open:
+            return "Confirm Delete / Prune (y confirm · n/Esc cancel)"
         if self.state.action_menu_open:
             return "Actions (Enter select · Esc back)"
         if self.state.scope == "dirs":
@@ -564,69 +719,161 @@ class _SessionBrowser:
         self._on_query_change(self.state)
         self.state.clamp_cursor()
 
+    def _trigger_pin_toggle(self) -> None:
+        state = self.state
+        ok, card, msg = state.can_toggle_pin()
+        if not ok:
+            if msg:
+                state.status_notice = msg
+            return
+        assert card is not None
+        new_pinned = not card.pinned
+        if self._on_toggle_pin is not None:
+            success, res_msg = self._on_toggle_pin(card, new_pinned)
+            if success:
+                state.apply_pin_result(card.uid, new_pinned, notice=res_msg)
+            else:
+                state.status_notice = res_msg or "Failed to toggle pin."
+        else:
+            label = "Pinned ★" if new_pinned else "Unpinned"
+            state.apply_pin_result(
+                card.uid,
+                new_pinned,
+                notice=f"{label}: {card.session_id}",
+            )
+
+    def _trigger_confirm_delete(self) -> None:
+        state = self.state
+        if not state.marked_for_delete:
+            state.close_delete_confirm()
+            return
+        if self._on_confirm_delete is None:
+            state.close_delete_confirm(notice="Delete handler unavailable.")
+            return
+        cards = list(state.marked_for_delete.values())
+        outcomes = self._on_confirm_delete(cards)
+        state.apply_delete_outcomes(outcomes)
+        self._reload()
+
     def _create_key_bindings(self) -> KeyBindings:
         kb = KeyBindings()
         state = self.state
 
         @kb.add("up")
         def _up(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open:
+                return
+            if state.search_focused:
+                state.blur_search()
             state.move(-1)
 
         @kb.add("down")
         def _down(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open:
+                return
+            if state.search_focused:
+                state.blur_search()
             state.move(1)
 
         @kb.add("pageup")
         def _page_up(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open:
+                return
+            if state.search_focused:
+                state.blur_search()
             state.move(-_PAGE)
 
         @kb.add("pagedown")
         def _page_down(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open:
+                return
+            if state.search_focused:
+                state.blur_search()
             state.move(_PAGE)
 
         @kb.add("home")
         def _home(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open:
+                return
+            if state.search_focused:
+                state.blur_search()
             state.move_to(0)
 
         @kb.add("end")
         def _end(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open:
+                return
+            if state.search_focused:
+                state.blur_search()
             if state.action_menu_open:
                 state.move_to(len(state.action_options) - 1)
             else:
                 state.move_to(state.visible_count - 1)
 
         @kb.add("tab")
+        def _next_scope_tab(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open:
+                return
+            if state.search_focused:
+                state.blur_search()
+            state.cycle_scope(1)
+            self._reload()
+
         @kb.add("right")
-        def _next_scope(event: KeyPressEvent) -> None:
-            if not state.action_menu_open:
-                state.cycle_scope(1)
-                self._reload()
+        def _next_scope_right(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open or state.search_focused:
+                return
+            state.cycle_scope(1)
+            self._reload()
 
         @kb.add("s-tab")
+        def _prev_scope_stab(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open:
+                return
+            if state.search_focused:
+                state.blur_search()
+            state.cycle_scope(-1)
+            self._reload()
+
         @kb.add("left")
-        def _prev_scope(event: KeyPressEvent) -> None:
-            if not state.action_menu_open:
-                state.cycle_scope(-1)
-                self._reload()
+        def _prev_scope_left(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open or state.search_focused:
+                return
+            state.cycle_scope(-1)
+            self._reload()
+
+        @kb.add("c-f")
+        def _focus_search_ctrl_f(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open:
+                return
+            state.focus_search()
 
         @kb.add("c-t")
         def _toggle_workers(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open:
+                return
             state.toggle_workers()
             self._reload()
 
         @kb.add("c-w")
         def _delete_word(event: KeyPressEvent) -> None:
-            if state.action_menu_open:
+            if state.confirm_delete_open or state.action_menu_open:
+                return
+            if not state.search_focused:
                 return
             state.delete_word()
             self._reload()
 
         @kb.add("c-s")
         def _toggle_sort(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open:
+                return
             state.toggle_sort()
 
         @kb.add("c-o")
         def _toggle_action_menu(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.search_focused:
+                return
             if state.action_menu_open:
                 state.close_action_menu()
             else:
@@ -634,34 +881,67 @@ class _SessionBrowser:
 
         @kb.add("c-y")
         def _copy_cmd(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open or state.search_focused:
+                return
             selection = state.copy_action()
             if selection is not None:
                 event.app.exit(result=selection)
+            elif state.current_hit is not None:
+                state.status_notice = "Selected session is not directly resumable."
 
         @kb.add("c-x")
         def _toggle_hide(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open or state.search_focused:
+                return
             if state.scope == "dirs" and state.current_dir is not None and self._on_toggle_hide_dir:
                 changed = self._on_toggle_hide_dir(state.current_dir)
                 if changed:
                     state.status_notice = f"Toggled hidden: {state.current_dir.short_label}"
                     self._reload()
 
+        @kb.add("delete")
+        def _delete_key(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open or state.search_focused:
+                return
+            state.open_delete_confirm()
+
         @kb.add("backspace")
         def _backspace(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open:
+                return
+            if state.search_focused:
+                state.backspace()
+                self._reload()
+                return
             if state.scope == "dirs" and not state.query:
                 state.toggle_hidden_dirs()
                 self._reload()
                 return
-            state.backspace()
-            self._reload()
+            if state.drilled_from_dirs and not state.query:
+                state.pop_drill_to_dirs()
+                self._reload()
+                return
+            if state.query:
+                state.backspace()
+                self._reload()
 
         @kb.add("c-u")
         def _clear(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open or state.action_menu_open:
+                return
             state.clear_query()
             self._reload()
 
         @kb.add("enter")
         def _enter(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open:
+                state.close_delete_confirm(
+                    notice="Delete cancelled (marks kept — Esc closes without deleting)."
+                )
+                return
+            if state.search_focused:
+                state.blur_search()
+                return
             if state.scope == "dirs":
                 if state.drill_into_current_dir():
                     self._reload()
@@ -672,8 +952,19 @@ class _SessionBrowser:
 
         @kb.add("escape")
         def _escape(event: KeyPressEvent) -> None:
+            if state.confirm_delete_open:
+                state.close_delete_confirm(
+                    notice="Delete cancelled (marks kept — Esc closes without deleting)."
+                )
+                return
             if state.action_menu_open:
                 state.close_action_menu()
+                return
+            if state.search_focused:
+                state.blur_search()
+                return
+            if state.marked_for_delete:
+                event.app.exit(result=None)
                 return
             if state.pop_drill_to_dirs():
                 self._reload()
@@ -686,51 +977,95 @@ class _SessionBrowser:
 
         @kb.add("space")
         def _space(event: KeyPressEvent) -> None:
-            if state.action_menu_open:
+            if not state.search_focused or state.confirm_delete_open or state.action_menu_open:
                 return
             state.type_text(" ")
             self._reload()
 
         @kb.add(Keys.BracketedPaste)
         def _paste(event: KeyPressEvent) -> None:
-            if state.action_menu_open or not event.data:
+            if state.confirm_delete_open or state.action_menu_open or not event.data:
                 return
             cleaned = " ".join(event.data.splitlines()).strip()
             if cleaned:
+                if not state.search_focused:
+                    state.focus_search()
                 state.type_text(cleaned)
                 self._reload()
 
         @kb.add("<any>")
         def _type(event: KeyPressEvent) -> None:
+            ch = event.data
+            if not ch:
+                return
+            if state.confirm_delete_open:
+                if ch in ("y", "Y"):
+                    self._trigger_confirm_delete()
+                elif ch in ("n", "N"):
+                    state.close_delete_confirm(
+                        notice="Delete cancelled (marks kept — Esc closes without deleting)."
+                    )
+                return
             if state.action_menu_open:
                 return
-            if event.data and event.data.isprintable():
-                state.type_text(event.data)
-                self._reload()
+            if state.search_focused:
+                if ch.isprintable():
+                    state.type_text(ch)
+                    self._reload()
+                return
+            if ch == "/":
+                state.focus_search()
+            elif ch == "d":
+                state.toggle_mark_delete()
+            elif ch == "p":
+                self._trigger_pin_toggle()
+            elif ch in ("x", "D"):
+                state.open_delete_confirm()
 
         return kb
 
     def _render_header(self) -> StyleAndTextTuples:
-        frags: StyleAndTextTuples = [("class:focus", " Search: ")]
-        if self.state.drilled_cwd:
-            chip = self.state.drilled_label or self.state.drilled_cwd
-            frags.append(("class:attention", f"[dir: {chip}] "))
-        frags.extend(
-            [
-                ("", self.state.query),
-                ("class:muted", "▏  "),
-            ]
-        )
+        frags: StyleAndTextTuples = []
+        if self.state.search_focused:
+            frags.append(("class:focus", " Search: "))
+            if self.state.drilled_cwd:
+                chip = self.state.drilled_label or self.state.drilled_cwd
+                frags.append(("class:attention", f"[dir: {chip}] "))
+            frags.extend([("", self.state.query), ("class:focus", "▏  ")])
+        elif self.state.query:
+            frags.append(("class:focus", " Filter: "))
+            if self.state.drilled_cwd:
+                chip = self.state.drilled_label or self.state.drilled_cwd
+                frags.append(("class:attention", f"[dir: {chip}] "))
+            frags.extend([("", self.state.query), ("class:muted", " (/ edit)  ")])
+        else:
+            if self.state.drilled_cwd:
+                chip = self.state.drilled_label or self.state.drilled_cwd
+                frags.append(("class:attention", f" [dir: {chip}]"))
+            frags.append(("class:muted", " / search  "))
+
         for sc in SCOPES:
             style = "class:selected" if sc == self.state.scope else "class:muted"
             frags.extend([(style, f" {sc} "), ("", " ")])
 
+        if self.state.marked_for_delete:
+            total_marked = len(self.state.marked_for_delete)
+            visible_uids = {h.card.uid for h in self.state.visible_hits}
+            hidden_count = sum(
+                1 for uid in self.state.marked_for_delete if uid not in visible_uids
+            )
+            if hidden_count > 0:
+                badge = f"  [✗ {total_marked} marked · {hidden_count} hidden]"
+            else:
+                badge = f"  [✗ {total_marked} marked]"
+            frags.append(("class:marked-delete", badge))
+
         if self.state.parsed.interpretation:
             frags.append(("class:muted", f" ⟶ {self.state.parsed.interpretation}"))
-        if self.state.refresh_updated > 0:
-            frags.append(("class:active", f"  ↻ {self.state.refresh_updated} updated"))
-        elif self.state.status_notice:
+        if self.state.status_notice:
             frags.append(("class:attention", f"  {self.state.status_notice}"))
+        elif self.state.refresh_updated > 0:
+            frags.append(("class:active", f"  ↻ {self.state.refresh_updated} updated"))
         return frags
 
     def _render_rows(self) -> StyleAndTextTuples:
@@ -776,9 +1111,15 @@ class _SessionBrowser:
                 card = hit.card
                 selected = row.item_index == self.state.cursor
                 pruned = card.state == "pruned"
-                base_style = "class:selected" if selected else ("class:inactive" if pruned else "")
-
-                marker = "❯ " if selected else "  "
+                is_marked = self.state.is_marked_for_delete(card)
+                if is_marked:
+                    base_style = "class:marked-delete-selected" if selected else "class:marked-delete"
+                    marker = "❯✗" if selected else " ✗"
+                else:
+                    base_style = (
+                        "class:selected" if selected else ("class:inactive" if pruned else "")
+                    )
+                    marker = "❯ " if selected else "  "
                 when = (
                     format_age(card.last_activity_ms, now_ms=now_ms)
                     if use_age
@@ -817,7 +1158,7 @@ class _SessionBrowser:
                 if badges:
                     frags.append((base_style, " "))
                     for sym, sym_style in badges:
-                        frags.append((base_style if selected else sym_style, sym))
+                        frags.append((base_style if (selected or is_marked) else sym_style, sym))
 
             if r_idx + 1 < len(rows):
                 frags.append(("", "\n"))
@@ -842,6 +1183,41 @@ class _SessionBrowser:
         return frags
 
     def _render_preview(self) -> StyleAndTextTuples:
+        if self.state.confirm_delete_open:
+            marked = list(self.state.marked_for_delete.values())
+            frags: StyleAndTextTuples = [
+                (
+                    "class:marked-delete",
+                    f" Confirm deletion of {len(marked)} marked session(s):\n\n",
+                )
+            ]
+            for card in marked:
+                action_tag = "purge from index" if card.state == "pruned" else "delete from disk"
+                child_note = (
+                    f" (+{card.worker_count} child session{'s' if card.worker_count != 1 else ''})"
+                    if card.worker_count > 0
+                    else ""
+                )
+                frags.append(
+                    (
+                        "class:marked-delete",
+                        f"  ✗ {card.session_id}  {_truncate(card.display_title, 44)}\n",
+                    )
+                )
+                frags.append(
+                    (
+                        "class:muted",
+                        f"    {card.pretty_path} · {action_tag}{child_note}\n",
+                    )
+                )
+            frags.append(
+                (
+                    "class:muted",
+                    "\n Press y to confirm, or n / Enter / Esc to cancel without deleting.\n",
+                )
+            )
+            return frags
+
         if self.state.action_menu_open:
             hit = self.state.current_hit
             frags: StyleAndTextTuples = []
@@ -887,7 +1263,15 @@ class _SessionBrowser:
             return [("class:muted", "Select a session to preview.")]
 
         card = hit.card
-        frags = [("class:focus", f" {card.pretty_path}")]
+        frags = []
+        if self.state.is_marked_for_delete(card):
+            banner = (
+                " ✗ MARKED TO PURGE FROM INDEX — press x to confirm, d to unmark, Esc to close\n"
+                if card.state == "pruned"
+                else " ✗ MARKED FOR DELETE — press x to confirm, d to unmark, Esc to close\n"
+            )
+            frags.append(("class:marked-delete", banner))
+        frags.append(("class:focus", f" {card.pretty_path}"))
         if card.git_branch:
             frags.append(("class:attention", f"  ⎇ {card.git_branch}"))
         frags.append(("", "\n"))
@@ -950,27 +1334,59 @@ class _SessionBrowser:
         return frags
 
     def _render_footer(self) -> StyleAndTextTuples:
-        if self.state.action_menu_open:
+        sort_label = "recency" if self.state.sort_mode == "recency" else "relevance"
+        workers_label = "on" if self.state.include_workers else "off"
+        line1_style = "class:focus"
+
+        if self.state.confirm_delete_open:
+            marked = list(self.state.marked_for_delete.values())
+            ghost_count = sum(1 for c in marked if c.state == "pruned")
+            disk_count = len(marked) - ghost_count
+            if disk_count > 0:
+                ghost_part = f", purge {ghost_count} pruned ghost(s)" if ghost_count else ""
+                prompt = f" Delete {disk_count} session(s) from disk + index{ghost_part}?"
+            else:
+                prompt = f" Purge {ghost_count} pruned ghost session(s) from index?"
+            line1_style = "class:marked-delete"
+            line1 = f"{prompt}  [y] delete · [n/Enter/Esc] cancel"
+            line2 = " Only 'y' deletes. Esc closes the browser without deleting."
+        elif self.state.action_menu_open:
             line1 = " Enter: run action · ↑/↓ choose · Esc back to sessions"
+            line2 = f" Tab scope · ^T workers:{workers_label} · ^S sort:{sort_label} · Esc back"
+        elif self.state.search_focused:
+            line1 = " Filtering (@dir, model:, 7d, pinned) · Enter/↓ back to list · ^U clear · Esc done"
+            line2 = f" Tab scope · ^T workers:{workers_label} · ^S sort:{sort_label}"
         elif self.state.scope == "dirs":
             hidden_label = "on" if self.state.show_hidden_dirs else "off"
             line1 = (
-                f" Enter: browse directory sessions · ^X hide/unhide dir · "
-                f"^H hidden:{hidden_label} · Tab scope"
+                f" Enter: browse directory sessions · / search · ^X hide/unhide dir · "
+                f"^H hidden:{hidden_label}"
+            )
+            line2 = (
+                f" Tab scope · ^T workers:{workers_label} · ^S sort:{sort_label} · Esc quit"
+            )
+        elif self.state.marked_for_delete:
+            options = self.state.current_launch_options()
+            primary = options[0].label if options else "No session selected"
+            line1_style = "class:marked-delete"
+            line1 = (
+                f" x: delete {len(self.state.marked_for_delete)} marked · d mark/unmark · "
+                f"p pin · / search · Enter: {primary}"
+            )
+            line2 = (
+                f" Esc: close without deleting · Tab scope · ^T workers:{workers_label} "
+                f"· ^S sort:{sort_label}"
             )
         else:
             options = self.state.current_launch_options()
             primary = options[0].label if options else "No session selected"
-            line1 = f" Enter: {primary} · ^O more actions · ^Y copy"
+            line1 = f" Enter: {primary} · d mark delete · p pin · / search · ^O actions · ^Y copy"
+            line2 = (
+                f" Tab scope · ^T workers:{workers_label} · ^S sort:{sort_label} · Esc quit"
+            )
 
-        sort_label = "recency" if self.state.sort_mode == "recency" else "relevance"
-        workers_label = "on" if self.state.include_workers else "off"
-        line2 = (
-            f" Type to search (@dir, model:, 7d) · Tab scope · ^T workers:{workers_label} "
-            f"· ^S sort:{sort_label} · Esc quit"
-        )
         return [
-            ("class:focus", line1),
+            (line1_style, line1),
             ("", "\n"),
             ("class:muted", line2),
         ]
@@ -1012,6 +1428,8 @@ async def run_session_browser(
     *,
     on_query_change: Callable[[SessionBrowserState], None],
     on_toggle_hide_dir: Callable[[DirSummary], bool] | None = None,
+    on_toggle_pin: Callable[[SessionCard, bool], tuple[bool, str]] | None = None,
+    on_confirm_delete: Callable[[Sequence[SessionCard]], dict[str, str]] | None = None,
     on_background_refresh: Callable[[], Awaitable[int]] | None = None,
     refresh_stop_event: threading.Event | None = None,
 ) -> BrowserSelection | None:
@@ -1020,6 +1438,8 @@ async def run_session_browser(
         state,
         on_query_change=on_query_change,
         on_toggle_hide_dir=on_toggle_hide_dir,
+        on_toggle_pin=on_toggle_pin,
+        on_confirm_delete=on_confirm_delete,
         on_background_refresh=on_background_refresh,
         refresh_stop_event=refresh_stop_event,
     )
