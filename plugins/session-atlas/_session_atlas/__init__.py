@@ -3,4 +3,4 @@
 from __future__ import annotations
 
 PLUGIN_NAME = "session-atlas"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.2.1"

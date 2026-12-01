@@ -128,9 +128,9 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/session-atlas",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "requires_fast_agent": ">=0.10.50",
-      "path_oid": "3926a448ad3ae67945c893c9520fb2fceacc252f"
+      "path_oid": "f0f2138bfb27f062cfb9fa90811b678f5d2460f1"
     }
   ],
   "plugin_bundles": [

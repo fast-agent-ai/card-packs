@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -757,8 +758,8 @@ class ToolsAndCommandsTests(unittest.TestCase):
         data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(data["schema_version"], 3)
         self.assertEqual(data["name"], "session-atlas")
-        self.assertEqual(data["version"], "0.2.0")
-        self.assertEqual(models.PLUGIN_VERSION, "0.2.0")
+        self.assertEqual(data["version"], "0.2.1")
+        self.assertEqual(models.PLUGIN_VERSION, "0.2.1")
         self.assertIn("sessions", data["commands"])
         self.assertIn("post_user_turn", data["hooks"])
         self.assertEqual(
@@ -773,14 +774,16 @@ class ToolsAndCommandsTests(unittest.TestCase):
             )
             from fast_agent.plugins.manifest import load_plugin_manifest
             from fast_agent.plugins.models import PluginPostUserTurnContext
-            from fast_agent.plugins.post_user_turn import load_plugin_post_user_turn_function
+            from fast_agent.plugins.post_user_turn import (
+                load_plugin_post_user_turn_function,
+            )
         except ImportError:
             return
 
         loaded = load_plugin_manifest(PLUGIN_DIR)
         self.assertEqual(loaded.schema_version, 3)
         self.assertEqual(loaded.name, "session-atlas")
-        self.assertEqual(loaded.version, "0.2.0")
+        self.assertEqual(loaded.version, "0.2.1")
         self.assertIn("sessions", loaded.commands)
         self.assertIsNotNone(loaded.post_user_turn)
 
@@ -1049,7 +1052,6 @@ class ToolsAndCommandsTests(unittest.TestCase):
             captured_states.append(state)
             # Also invoke on_query_change to verify dir reload preserves window/flags
             kwargs["on_query_change"](state)
-            return None
 
         ctx = self._make_ctx("dirs 7d --all --browse", is_tui=True)
         with (
@@ -1587,6 +1589,93 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
                     self.assertTrue(orig_dir.exists())
                     self.assertEqual(launch.delete_or_prune_session(ghost_card, store=store), "purged")
                     self.assertIsNone(store.get_session(ghost_card.uid))
+
+
+    def test_open_herdr_pane_validates_pane_split_schema_and_changes_cwd(self) -> None:
+        valid_herdr_do_args = {
+            "pane.split": {"direction", "pane", "argv", "mod", "props"},
+            "pane.rename": {"pane", "name"},
+            "pane.focus": {"pane", "terminal"},
+        }
+        recorded_do_calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def _fake_run_command(binary: str, *args: str, expect_json: bool = True, timeout: float = 10.0):
+            if binary == "/usr/bin/hc" and args == ("get", "t100", "--json"):
+                return {"address": "t100", "state": "live", "cols": 180, "rows": 50, "cwd": "/tmp/caller"}
+            if binary == "/usr/bin/hc" and args == ("get", "t200", "--json"):
+                return {"address": "t200", "state": "live", "agent": "fast-agent"}
+            if binary == "/usr/bin/hc" and args[:2] == ("label", "t200"):
+                return ""
+            if binary == "/usr/bin/herdr-app" and args == ("ls",):
+                return {"spaces": [{"tabs": [{"terminals": [{"terminal": "t100", "pane": "p10"}]}]}]}
+            if binary == "/usr/bin/herdr-app" and args[0] == "do":
+                cmd_name = args[1]
+                payload = json.loads(args[2])
+                unknown = set(payload.keys()) - valid_herdr_do_args[cmd_name]
+                if unknown:
+                    raise RuntimeError(
+                        f"{cmd_name}: unknown argument(s): {', '.join(sorted(unknown))}"
+                    )
+                recorded_do_calls.append((cmd_name, payload))
+                if cmd_name == "pane.split":
+                    return {"pane": "p11", "terminal": "t200"}
+                return ""
+            raise AssertionError(f"Unexpected command: {binary} {args}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            start_dir = Path(tmp) / "caller-dir"
+            target_dir = Path(tmp) / "target dir with spaces"
+            start_dir.mkdir(parents=True, exist_ok=True)
+            target_dir.mkdir(parents=True, exist_ok=True)
+
+            card = _make_card(
+                "2611271235-T69Gjc",
+                cwd=str(target_dir),
+                home_dir=str(target_dir / ".fast-agent"),
+                title="HF MCP server session",
+            )
+            with (
+                patch.dict(os.environ, {"HC_TERMINAL_ID": "t100"}),
+                patch.object(launch, "_hc_binary", return_value="/usr/bin/hc"),
+                patch.object(launch, "_herdr_app_binary", return_value="/usr/bin/herdr-app"),
+                patch.object(launch, "_run_command", side_effect=_fake_run_command),
+            ):
+                probe_script = (
+                    "import json, os, sys; "
+                    "print(json.dumps({'cwd': os.getcwd(), 'pwd': os.environ.get('PWD'), 'args': sys.argv[1:]}))"
+                )
+                outcome = asyncio.run(
+                    launch._open_herdr_pane(
+                        card,
+                        config={
+                            "launch_prefix": shlex.join([sys.executable, "-c", probe_script]),
+                        },
+                    )
+                )
+
+            self.assertEqual(outcome.status, "opened", msg=outcome.message)
+            self.assertEqual(outcome.terminal_id, "t200")
+            split_calls = [payload for cmd, payload in recorded_do_calls if cmd == "pane.split"]
+            self.assertEqual(len(split_calls), 1)
+            split_payload = split_calls[0]
+            self.assertNotIn("cwd", split_payload)
+            self.assertEqual(split_payload["direction"], "right")
+            self.assertEqual(split_payload["pane"], "p10")
+
+            # Execute the exact split argv from start_dir (simulating herdr-app spawning in caller pane's cwd)
+            proc = subprocess.run(
+                split_payload["argv"],
+                cwd=str(start_dir),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            observed = json.loads(proc.stdout.strip())
+            self.assertEqual(Path(observed["cwd"]).resolve(), target_dir.resolve())
+            if os.name != "nt":
+                self.assertEqual(Path(observed["pwd"]).resolve(), target_dir.resolve())
+            self.assertIn("--resume", observed["args"])
+            self.assertIn("2611271235-T69Gjc", observed["args"])
 
 
 if __name__ == "__main__":

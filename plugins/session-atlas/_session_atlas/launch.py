@@ -579,6 +579,15 @@ def _find_pane_for_terminal(ls_payload: dict[str, Any], terminal_id: str) -> str
     return None
 
 
+def _pane_split_argv(argv: list[str], cwd: str) -> list[str]:
+    """Wrap ``argv`` so ``herdr-app do pane.split`` (which accepts no ``cwd``) starts in ``cwd``."""
+    if os.name == "nt":
+        line = f"{subprocess.list2cmdline(['cd', '/d', cwd])} && {subprocess.list2cmdline(argv)}"
+        return ["cmd.exe", "/d", "/c", line]
+    sh_bin = shutil.which("sh") or "/bin/sh"
+    return [sh_bin, "-c", 'cd "$1" && shift && exec "$@"', "sh", cwd, *argv]
+
+
 def _auto_direction(terminal_record: dict[str, Any]) -> str:
     cols = terminal_record.get("cols")
     rows = terminal_record.get("rows")
@@ -740,12 +749,12 @@ async def _open_herdr_pane(
 
     try:
         if herdr_app is not None and current_pane_id is not None:
+            split_argv = _pane_split_argv(argv, cwd)
             split_payload = json.dumps(
                 {
                     "direction": direction,
                     "pane": current_pane_id,
-                    "cwd": cwd,
-                    "argv": argv,
+                    "argv": split_argv,
                 }
             )
             split = await _run_command(herdr_app, "do", "pane.split", split_payload)

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 PLUGIN_NAME = "session-atlas"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.2.1"
 SCHEMA_VERSION = 2
 DEFAULT_MACHINE = "local"
 
@@ -103,7 +103,7 @@ def read_git_info(directory: str | Path) -> tuple[str, str]:
             if head_text.startswith("ref:"):
                 ref = head_text[4:].strip()
                 prefix = "refs/heads/"
-                branch = ref[len(prefix):] if ref.startswith(prefix) else ref
+                branch = ref.removeprefix(prefix)
             elif head_text:
                 branch = head_text[:8]
         except OSError:
