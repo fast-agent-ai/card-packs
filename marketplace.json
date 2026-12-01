@@ -128,9 +128,9 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/session-finder",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "requires_fast_agent": ">=0.10.50",
-      "path_oid": "1eb0ef1a1ff3719c4b77960476f2e5f32d9933a0"
+      "path_oid": "9c619cbe96097b0aa3c1d95cc1ac1f2af6405a04"
     }
   ],
   "plugin_bundles": [

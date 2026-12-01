@@ -65,6 +65,7 @@ def _ensure_package() -> None:
 _ensure_package()
 
 models = importlib.import_module(f"{_PACKAGE_NAME}.models")
+herdr_install = importlib.import_module(f"{_PACKAGE_NAME}.herdr_install")
 launch = importlib.import_module(f"{_PACKAGE_NAME}.launch")
 picker = importlib.import_module(f"{_PACKAGE_NAME}.picker")
 query = importlib.import_module(f"{_PACKAGE_NAME}.query")
@@ -87,6 +88,7 @@ _SUBCOMMANDS = (
     "hide",
     "unhide",
     "status",
+    "herdr-plugin",
     "help",
 )
 _DIR_WINDOWS = ("7d", "14d", "30d", "90d", "all")
@@ -104,6 +106,7 @@ _SESSIONS_HELP = """Usage:
                                          Discover & index .fast-agent homes under workspace roots
   /sessions hide <dir> | unhide <dir>    Hide or restore a workspace from default search views
   /sessions status [--plain]             Show local SQLite index diagnostics
+  /sessions herdr-plugin                Install the bundled Session Finder mod on this machine
 
 Search syntax:
   @<dir> or dir:<dir>   Filter by workspace/repo     model:<name>   Filter by model
@@ -816,6 +819,12 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
     if sub == "help" or sub in ("-h", "--help"):
         return _action_result(message=_SESSIONS_HELP)
 
+    if sub == "herdr-plugin":
+        if len(tokens) != 1:
+            return _action_result(message="Usage: /sessions herdr-plugin")
+        message = await asyncio.to_thread(herdr_install.install, _PLUGIN_DIR)
+        return _action_result(message=message)
+
     if sub == "status":
         plain = "--plain" in tokens[1:]
         status: Any = None
@@ -1179,6 +1188,7 @@ def _complete_sessions_sync(
             "hide": "Hide a directory from default views",
             "unhide": "Unhide a directory",
             "status": "Show SQLite index diagnostics",
+            "herdr-plugin": "Install the bundled Herdr App mod",
             "help": "Show /sessions usage help",
         }
         for sub_name in _SUBCOMMANDS:

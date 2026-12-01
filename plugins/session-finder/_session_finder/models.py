@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 PLUGIN_NAME = "session-finder"
-PLUGIN_VERSION = "0.4.0"
+PLUGIN_VERSION = "0.4.1"
 SCHEMA_VERSION = 2
 DEFAULT_MACHINE = "local"
 

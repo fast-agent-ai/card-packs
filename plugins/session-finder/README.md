@@ -39,16 +39,17 @@ shell. It uses the same local index as `/sessions`; it does not run an LLM or
 index your files. Run `/sessions` or `/sessions sweep` in fast-agent first if
 the index hasn't been created yet.
 
-With Session Finder 0.4.0 installed globally and Herdr App 0.1.18 or newer,
-copy the bundled mod into your app home (this will not replace an existing mod):
+With Herdr App 0.1.18 or newer on your PATH, run this in fast-agent on the
+computer that runs the Herdr window:
 
-```bash
-finder="$HOME/.fast-agent/plugins/session-finder"
-mods="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods"
-mkdir -p "$mods"
-test ! -e "$mods/session-finder" && cp -R "$finder/herdr-mod/session-finder" "$mods/"
-herdr-app check "$mods/session-finder"
+```text
+/sessions herdr-plugin
 ```
+
+This validates and installs the bundled mod under Herdr's config directory
+(`$HERDR_APP_HOME`, or `${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app`). It
+leaves any existing copy, keybindings, and layout alone. Running the command
+on a remote core does not install the mod into the desktop viewing it.
 
 Open **Session Finder** from the command palette, or run
 `herdr-app do mod.open --name session-finder`. To give it a global shortcut,
@@ -103,6 +104,7 @@ prompt, and index maintenance.
 /sessions sweep [paths...] [--all] [--dry-run] [--plain]
 /sessions hide <dir> | unhide <dir>    Hide or restore noisy workspaces
 /sessions status [--plain]             Show SQLite index diagnostics
+/sessions herdr-plugin                 Install the bundled Herdr App mod locally
 /sessions help                         Show command usage
 ```
 
