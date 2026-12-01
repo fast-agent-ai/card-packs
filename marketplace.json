@@ -121,6 +121,16 @@
       "version": "0.1.2",
       "requires_fast_agent": ">=0.10.43",
       "path_oid": "9b609f23dab6d875bceb787c2ad155f83d63bd74"
+    },
+    {
+      "name": "session-atlas",
+      "description": "Cross-directory session discovery, FTS5 search, directory activity overview, grounded /sessions ask, and smart Herdr/tmux resume",
+      "repo_url": "https://github.com/fast-agent-ai/card-packs",
+      "repo_ref": "main",
+      "repo_path": "plugins/session-atlas",
+      "version": "0.1.0",
+      "requires_fast_agent": ">=0.10.50",
+      "path_oid": "f8e88ae5c01ac65bd40beda30e3db53d88784a10"
     }
   ],
   "plugin_bundles": [

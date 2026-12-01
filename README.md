@@ -43,6 +43,7 @@ fast-agent plugins add price-calculator
 fast-agent plugins add llm-perf
 fast-agent plugins add mermaid-render
 fast-agent plugins add usage-tracker
+fast-agent plugins add session-atlas
 ```
 
 ### Maintaining plugins
