@@ -1,10 +1,19 @@
-schema_version: 1
+schema_version: 3
 name: discover
-version: 0.3.1
-requires_fast_agent: ">=0.10.0"
-description: "Discover URL-published AI Catalogs and Agent Skills, or search Agent Resource Discovery registries."
+version: 0.5.0
+requires_fast_agent: ">=0.10.75"
+description: "Discover URL-published ARD Manifests, AI Catalogs, and Agent Skills, or search Agent Resource Discovery registries."
+tools_enabled: false
 commands:
   discover:
     description: Discover resources from a URL or Agent Resource Discovery
-    input_hint: "<url> [registry query] | [--federation none|auto|referrals] [--follow-referrals] <query>"
+    input_hint: "tools [on|off] | <url> [registry query] | [--kind mcp|skill|a2a|plugin|catalog|registry] [--federation none|auto|referrals] [--follow-referrals] <query>"
     handler: ./discover.py:discover
+    completer: ./discover.py:complete_discover
+tools:
+  discover_search:
+    handler: ./discover.py:discover_search
+  discover_connect_mcp:
+    handler: ./discover.py:discover_connect_mcp
+  discover_fetch_skill:
+    handler: ./discover.py:discover_fetch_skill

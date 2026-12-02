@@ -10,10 +10,9 @@ import sys
 import tarfile
 import threading
 import zipfile
-from dataclasses import replace
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Iterator
 
 import pytest
 
@@ -156,9 +155,7 @@ class _Handler(BaseHTTPRequestHandler):
                 ),
                 "application/json",
             )
-        elif self.path == "/skill/SKILL.md":
-            self._send(SKILL, "text/markdown")
-        elif self.path == "/direct/SKILL.md":
+        elif self.path in {"/skill/SKILL.md", "/direct/SKILL.md"}:
             self._send(SKILL, "text/markdown")
         elif self.path == "/skill.zip":
             self._send(_zip_skill(), "application/agent-skills+zip")
@@ -321,12 +318,27 @@ def test_discovered_urls_reject_non_http_schemes_and_direct_registry_needs_no_ge
 
 def test_agent_skill_digest_is_verified_before_install(local_url: str, tmp_path: Path) -> None:
     item = discover._discover_url_sources(f"{local_url}/page")[1].items[0]
-    skill_dir = discover._install_discovery_skill(item, tmp_path)
+    result = discover._item_result(item)
+    assert result.url is not None
+    installed = discover._read_skill_artifact_sync(
+        result.url,
+        media_type=result.media_type,
+        digest=result.digest,
+        destination_root=tmp_path,
+        source_url=result.fetch_origin,
+        expected_name=result.expected_skill_name,
+    )
+    skill_dir = Path(installed["installed_path"])
 
     assert (skill_dir / "SKILL.md").read_bytes() == SKILL
     with pytest.raises(RuntimeError, match="SHA-256"):
-        discover._install_discovery_skill(
-            replace(item, name="bad", digest="sha256:" + "0" * 64), tmp_path
+        discover._read_skill_artifact_sync(
+            result.url,
+            media_type=result.media_type,
+            digest="sha256:" + "0" * 64,
+            destination_root=tmp_path,
+            source_url=result.fetch_origin,
+            expected_name="bad",
         )
 
 
@@ -342,8 +354,20 @@ def test_zip_and_tar_skill_archives_require_safe_root_skill(local_url: str, tmp_
         "Agent Skills v0.2",
         "well-known",
         f"{local_url}/agent-index.json",
+        expected_skill_name="verified",
     )
-    installed = discover._install_discovery_skill(item, tmp_path)
+    result = discover._item_result(item)
+    assert result.url is not None
+    installed = Path(
+        discover._read_skill_artifact_sync(
+            result.url,
+            media_type=result.media_type,
+            digest=result.digest,
+            destination_root=tmp_path,
+            source_url=result.fetch_origin,
+            expected_name=result.expected_skill_name,
+        )["installed_path"]
+    )
 
     assert (installed / "SKILL.md").is_file()
     safe_tar = io.BytesIO()

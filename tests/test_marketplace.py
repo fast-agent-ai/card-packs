@@ -1,6 +1,5 @@
 import importlib.util
 import json
-import re
 import sys
 import unittest
 from pathlib import Path
@@ -54,16 +53,31 @@ class InstalledFastAgentCompatibilityTests(unittest.TestCase):
         for plugin in PLUGINS:
             manifest = yaml.safe_load((plugin / "plugin.yaml").read_text(encoding="utf-8"))
             handlers = [spec["handler"] for spec in manifest.get("commands", {}).values()]
+            handlers += [spec["handler"] for spec in manifest.get("tools", {}).values()]
             handlers += list(manifest.get("hooks", {}).values())
-            for module_path in sorted({re.split(r":", handler)[0] for handler in handlers}):
+            by_module: dict[str, list[str]] = {}
+            for handler in handlers:
+                module_path, sep, attr_name = handler.rpartition(":")
+                if sep:
+                    by_module.setdefault(module_path, []).append(attr_name)
+                else:
+                    by_module.setdefault(handler, [])
+            for module_path, attrs in sorted(by_module.items()):
                 with self.subTest(plugin=plugin.name, module=module_path):
                     path = (plugin / module_path).resolve()
                     name = f"_plugin_{plugin.name}_{path.stem}"
                     spec = importlib.util.spec_from_file_location(name, path)
+                    assert spec is not None and spec.loader is not None
                     module = importlib.util.module_from_spec(spec)
                     sys.modules[name] = module  # dataclasses resolve their module during exec
                     try:
                         spec.loader.exec_module(module)
+                        for attr_name in attrs:
+                            target = getattr(module, attr_name, None)
+                            self.assertTrue(
+                                callable(target),
+                                f"{plugin.name}: handler '{module_path}:{attr_name}' is not callable",
+                            )
                     finally:
                         sys.modules.pop(name)
 

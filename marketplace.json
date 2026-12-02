@@ -78,9 +78,9 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/discover",
-      "version": "0.3.1",
-      "path_oid": "6275727d039cbf3d45fd1677c85ba767093e1211",
-      "requires_fast_agent": ">=0.10.0"
+      "version": "0.5.0",
+      "path_oid": "47c23245c6e011ac93e0059a363696f6c2fc0302",
+      "requires_fast_agent": ">=0.10.75"
     },
     {
       "name": "price-calculator",

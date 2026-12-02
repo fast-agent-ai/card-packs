@@ -1,79 +1,69 @@
 # Agent Resource Discovery
 
-Adds `/discover <query>` for discovering skills and MCP servers from Agent
-Resource Discovery (ARD), then applying a selected result to the current
-session.
+Adds `/discover` and opt-in Programmatic Tool Calling (`exec_sandbox`) tools for discovering
+skills, MCP servers, A2A agents, and nested registries from **ARD v0.91**, **AI Catalog (v0.9 / v1.0)**,
+**MCP Server Card v1**, and **Agent Skills v0.2**.
 
-It also accepts an absolute URL:
+## Slash Command (`/discover`)
+
+Search an ARD registry with optional structured ARD v0.91 filters:
+
+```text
+/discover weather tools
+/discover --kind mcp --tag weather --publisher example.com forecast
+/discover --type application/agent-skills+md --capability code-review review
+/discover --context okf=https://openknowledgeformat.org/ns# --filter okf:taxonomy=us-gaap filing
+/discover --federation referrals --follow-referrals flight booking
+```
+
+Or discover resources published at an HTTP(S) URL or domain:
 
 ```text
 /discover http://localhost:8765/page
 /discover http://localhost:8765/page weather tools
 ```
 
-URL mode fetches the URL with redirects, then presents a source-first picker.
-It recognizes direct AI Catalogs, Agent Skills v0.2 indexes, MCP Server Cards,
-`SKILL.md` files, and ARD `/search` endpoints. For normal HTML pages it looks
-for an AI Catalog in `Link` headers, then HTML `<link>` tags, then
-`/.well-known/ai-catalog.json`; independently it probes
-`/.well-known/agent-skills/index.json`. The optional words after a URL are the
-query used when selecting an advertised ARD registry.
+When selecting an MCP server interactively in TUI mode, you can connect directly,
+**edit the resolved endpoint URL before connecting**, or insert the server config into your prompt.
 
-The picker keeps source kind, discovery method, and document URL in its rows
-and breadcrumbs. Use `b`, Left, or Backspace to return from a source or nested
-catalog. Non-TUI invocations return Markdown grouped by top-level source.
+URL mode recognizes direct ARD Manifests (`/.well-known/ard.json`), AI Catalogs
+(`specVersion` 0.x / 1.x), Agent Skills v0.2 indexes, MCP Server Cards v1, `SKILL.md`
+documents (`application/agent-skills+md` or `text/markdown; profile="urn:air:agent-skills"`),
+skill archives (`+zip`, `+gzip`), skill JSON descriptors (`+json`), and ARD `/search` endpoints.
 
-## Local test and demo
+All fetched skill artifacts and remote MCP Server Cards are SHA-256 digest-verified when
+a `digest` is declared.
 
-From the `card-packs` checkout with `fast-agent` as a sibling:
+## Model Tools (Opt-in)
+
+Model tools are **disabled by default** (`tools_enabled: false`) so `/discover` does not add
+tool-schema tokens to every turn unless you want autonomous discovery. Toggle them live and
+persist the choice across sessions with:
+
+```text
+/discover tools on
+/discover tools off
+/discover tools
+```
+
+When enabled, `discover` exposes three async tools grouped under source `discover`:
+
+- `discover_search(query=..., url=..., registry=..., kind=..., filters=..., limit=10)`:
+  Search an ARD registry or inspect a site/domain; returns uniform items with `next`
+  follow-up tool call specs (`{"tool": ..., "args": {...}}`).
+- `discover_connect_mcp(card_url=..., server_card=..., endpoint_url=..., transport=..., digest=..., server_name=...)`:
+  Resolve an MCP Server Card v1 or direct HTTP/SSE endpoint, attach it to the live agent,
+  and report `server_name`, `tools`, and `next_step`.
+- `discover_fetch_skill(url=..., digest=..., media_type=..., install=False)`:
+  Fetch, digest-verify, and return a remote `SKILL.md`, skill archive, or descriptor,
+  optionally installing it (`install=True`).
+
+## Local Demo Server
 
 ```bash
-uv run --project ../fast-agent pytest tests/test_discover_url.py
-uv run --project ../fast-agent python -m py_compile plugins/discover/discover.py
-uv run --project ../fast-agent python plugins/discover/demo_server.py
+python plugins/discover/demo_server.py
 ```
 
-The demo prints a local URL. To use this checkout directly from a sibling
-`fast-agent` development environment:
-
-```bash
-ln -sfn "$PWD/plugins/discover" ../fast-agent/.fast-agent/plugins/discover
-```
-
-Enable `discover` under `plugins.enabled` in
-`../fast-agent/.fast-agent/fast-agent.yaml`, start `uv run fast-agent go` from
-that checkout, and run `/discover <printed URL>`. The demo serves a linked
-catalog with a nested catalog, MCP card, ARD endpoint, and a digest-verified
-Agent Skills v0.2 skill. It uses only the Python standard library. The MCP card
-is for navigation and prompt-prefill testing rather than a live MCP connection;
-the demo registry intentionally returns an empty result set.
-
-## Configuration
-
-Add additional ARD registries with `plugins.config.discover.urls` in `fast-agent.yaml`:
-
-```yaml
-plugins:
-  enabled:
-    - discover
-  config:
-    discover:
-      urls:
-        - https://huggingface-hf-discover.hf.space/search
-        - https://example.com/my-ard-registry/search
-```
-
-Registry URLs may be supplied with or without a trailing `/search`; the plugin
-normalizes them before querying. Defaults are included unless disabled:
-
-```yaml
-plugins:
-  config:
-    discover:
-      include_default_urls: false
-      urls:
-        - https://example.com/private-registry
-```
-
-For a local development install named `discover-dev`, use the same keys under
-`plugins.config.discover-dev`.
+The demo server serves ARD v0.91 (`/.well-known/ard.json`, `rel="ard"`, HTML JSON-LD,
+`/registry/search`), AI Catalog v0.9 (`/.well-known/ai-catalog.json`), Agent Skills v0.2,
+an MCP Server Card v1, and a digest-verified `SKILL.md`.
