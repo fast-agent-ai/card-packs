@@ -78,8 +78,8 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/discover",
-      "version": "0.5.0",
-      "path_oid": "47c23245c6e011ac93e0059a363696f6c2fc0302",
+      "version": "0.5.1",
+      "path_oid": "b48f0d0bed0c59363917b9759a13c795ee342dd5",
       "requires_fast_agent": ">=0.10.75"
     },
     {

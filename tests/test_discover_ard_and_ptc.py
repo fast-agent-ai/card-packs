@@ -1726,3 +1726,174 @@ async def test_complete_discover_tools_and_flags() -> None:
 
     feds = await discover.complete_discover(_ctx(("--federation",), ""))
     assert [c.value for c in feds] == ["auto", "referrals", "none"]
+
+@pytest.mark.asyncio
+async def test_private_network_interactive_warning_and_model_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import socket as _socket
+
+    import yaml as _yaml
+    from fast_agent.command_actions import (
+        PluginCommandActionContext,
+        PluginCommandCompletionContext,
+    )
+    from fast_agent.config import Settings
+
+    # Simulate split-horizon DNS / VPN (e.g. Tailscale) resolving huggingface.co to 10.0.247.152
+    real_getaddrinfo = _socket.getaddrinfo
+
+    def _fake_getaddrinfo(host: str, port: Any, *args: Any, **kwargs: Any):
+        if host == "huggingface.co":
+            return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("10.0.247.152", port or 443))]
+        if host == "other-internal.corp":
+            return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("10.0.0.9", port or 443))]
+        if host == "metadata.internal":
+            return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("169.254.169.254", port or 443))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(discover.socket, "getaddrinfo", _fake_getaddrinfo)
+
+    sample_source = discover.DiscoverySource(
+        title="Hugging Face ARD",
+        kind="ard",
+        method="well-known",
+        document_url="https://huggingface.co/.well-known/ard.json",
+        items=[
+            discover.DiscoveryItem(
+                name="HF MCP",
+                description="Hugging Face MCP Server",
+                media_type=discover.MCP_SERVER_MEDIA_TYPE,
+                url="https://huggingface.co/mcp",
+                data=None,
+                digest=None,
+                source_kind="ard",
+                source_method="well-known",
+                document_url="https://huggingface.co/.well-known/ard.json",
+            )
+        ],
+    )
+
+    def _fake_discover_url_sources(url: str, *, allowed_local_origins=None):
+        discover._validate_http_target(
+            url,
+            source_url=url,
+            at_connect=True,
+            allowed_local_origins=allowed_local_origins,
+        )
+        return [sample_source]
+
+    monkeypatch.setattr(discover, "_discover_url_sources", _fake_discover_url_sources)
+
+    config_file = tmp_path / "fastagent.config.yaml"
+    settings = Settings()
+    settings._config_file = str(config_file)
+
+    def _cmd_ctx(arguments: str, *, is_tui: bool = False) -> PluginCommandActionContext:
+        return PluginCommandActionContext(
+            command_name="discover",
+            arguments=arguments,
+            agent=SimpleNamespace(name="test"),  # type: ignore[arg-type]
+            settings=settings,
+            session_cwd=tmp_path,
+            is_tui=is_tui,
+        )
+
+    # 1. Interactive /discover on a private-IP HTTPS host succeeds with a clear warning
+    res = await discover.discover(_cmd_ctx("https://huggingface.co"))
+    assert res.markdown is not None
+    assert "Warning:" in res.markdown
+    assert "10.0.247.152" in res.markdown
+    assert "would be blocked" in res.markdown
+    assert "/discover allow add https://huggingface.co" in res.markdown
+    assert "Hugging Face ARD" in res.markdown
+
+    # 2. TUI picker receives the warning banner too
+    captured_notices: list[discover.PrivateOriginNotice | None] = []
+
+    async def _fake_picker_run(self):
+        captured_notices.append(self.notice)
+
+    monkeypatch.setattr(discover._SourcePicker, "run_async", _fake_picker_run)
+    await discover.discover(_cmd_ctx("https://huggingface.co", is_tui=True))
+    assert len(captured_notices) == 1
+    assert captured_notices[0] is not None
+    assert captured_notices[0].allowlisted is False
+    assert "would be blocked" in captured_notices[0].banner_text()
+
+    # 3. Model-facing discover_search is blocked when NOT in allowlist (and explains why)
+    model_ctx = SimpleNamespace(settings=settings, config={})
+    with pytest.raises(RuntimeError, match="blocked for model-initiated discovery"):
+        await discover.discover_search(model_ctx, url="https://huggingface.co")  # type: ignore[arg-type]
+
+    # 4. /discover allow add persists to plugin settings and updates in-memory settings
+    add_res = await discover.discover(_cmd_ctx("allow add huggingface.co"))
+    assert add_res.markdown is not None
+    assert "https://huggingface.co" in add_res.markdown
+    persisted = _yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    assert persisted["plugins"]["config"]["discover"]["allow_private_origins"] == [
+        "https://huggingface.co"
+    ]
+    assert settings.plugins.config["discover"]["allow_private_origins"] == [
+        "https://huggingface.co"
+    ]
+
+    # 5. Interactive /discover now shows the allowlisted note instead of the warning
+    res_allowed = await discover.discover(_cmd_ctx("https://huggingface.co"))
+    assert res_allowed.markdown is not None
+    assert "Note:" in res_allowed.markdown
+    assert "in your `/discover` allowlist" in res_allowed.markdown
+    assert "would be blocked" not in res_allowed.markdown
+
+    # 6. Model-facing discover_search now succeeds for the allowlisted origin
+    search_res = await discover.discover_search(model_ctx, url="https://huggingface.co")  # type: ignore[arg-type]
+    assert search_res["mode"] == "url"
+    assert len(search_res["results"]) == 1
+
+    # 7. Cross-host private pivot and link-local/metadata remain blocked even when allowlisted
+    with discover._scoped_private_origins(frozenset({"https://huggingface.co", "https://metadata.internal"})):
+        with pytest.raises(RuntimeError, match="different private host"):
+            discover._validate_http_target(
+                "https://other-internal.corp/card.json",
+                source_url="https://huggingface.co/",
+                at_connect=True,
+            )
+        with pytest.raises(RuntimeError, match="non-routable private network"):
+            discover._validate_http_target(
+                "https://metadata.internal/latest/meta-data/",
+                source_url="https://metadata.internal/",
+                at_connect=True,
+            )
+
+    # 8. Invalid allowlist entries (HTTP, loopback) are rejected
+    http_res = await discover.discover(_cmd_ctx("allow add http://huggingface.co"))
+    assert http_res.message and "HTTPS" in http_res.message
+    local_res = await discover.discover(_cmd_ctx("allow add https://localhost:8443"))
+    assert local_res.message and "allow_local" in local_res.message
+
+    # 9. Completer surfaces allow subcommands and allowlisted origins for removal
+    def _comp_ctx(completed: tuple[str, ...], current: str) -> PluginCommandCompletionContext:
+        return PluginCommandCompletionContext(
+            command_name="discover",
+            arguments=" ".join([*completed, current]).strip(),
+            current_token=current,
+            completed_tokens=completed,
+            agent=SimpleNamespace(name="test"),  # type: ignore[arg-type]
+            settings=settings,
+        )
+
+    top_vals = [c.value for c in await discover.complete_discover(_comp_ctx((), ""))]
+    assert "allow" in top_vals
+    allow_vals = [c.value for c in await discover.complete_discover(_comp_ctx(("allow",), ""))]
+    assert allow_vals == ["list", "add", "remove"]
+    rm_vals = [c.value for c in await discover.complete_discover(_comp_ctx(("allow", "remove"), ""))]
+    assert rm_vals == ["https://huggingface.co"]
+
+    # 10. /discover allow remove deletes from config & blocks model tool calls again
+    rm_res = await discover.discover(_cmd_ctx("allow remove https://huggingface.co"))
+    assert rm_res.markdown is not None
+    assert "Removed `https://huggingface.co`" in rm_res.markdown
+    with pytest.raises(RuntimeError, match="blocked for model-initiated discovery"):
+        await discover.discover_search(model_ctx, url="https://huggingface.co")  # type: ignore[arg-type]
+

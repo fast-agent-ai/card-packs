@@ -58,6 +58,27 @@ When enabled, `discover` exposes three async tools grouped under source `discove
   Fetch, digest-verify, and return a remote `SKILL.md`, skill archive, or descriptor,
   optionally installing it (`install=True`).
 
+## Private / VPN / Split-DNS Hosts
+
+If a domain resolves to a private network IP (for example over Tailscale, WireGuard, or corporate
+split-horizon DNS):
+
+- **Interactive `/discover <url>`** allows the explicit HTTPS origin and displays a warning noting
+  that model tool calls would be blocked unless the origin is allowlisted.
+- **Model-facing tools** (`discover_search`, `discover_connect_mcp`, `discover_fetch_skill`) block
+  private network IPs by default to prevent SSRF.
+- **Manage the allowlist** in plugin settings (`plugins.config.discover.allow_private_origins`) with:
+
+```text
+/discover allow list
+/discover allow add https://huggingface.co
+/discover allow remove https://huggingface.co
+```
+
+Once allowlisted, both interactive `/discover` (with an allowlist note instead of a warning) and
+model tool calls are permitted for that HTTPS origin. Link-local and cloud metadata addresses
+(such as `169.254.169.254`) and cross-host pivots to other private hosts remain blocked.
+
 ## Local Demo Server
 
 ```bash

@@ -18,6 +18,7 @@ import ssl
 import tarfile
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -38,6 +39,7 @@ from fast_agent.command_actions import (
     PluginCommandCompletion,
     PluginCommandCompletionContext,
 )
+import yaml
 from fast_agent.config import MCPServerSettings
 from pydantic import Field
 
@@ -260,6 +262,39 @@ class DiscoverySource:
 
 
 @dataclass(frozen=True, slots=True)
+class PrivateOriginNotice:
+    origin: str
+    ip: str
+    allowlisted: bool
+
+    def markdown_notice(self) -> str:
+        if self.allowlisted:
+            return (
+                f"> **Note:** `{self.origin}` resolved to a private network IP (`{self.ip}`). "
+                "This origin is in your `/discover` allowlist, so both interactive and model "
+                "tool calls are permitted."
+            )
+        return (
+            f"> **Warning:** `{self.origin}` resolved to a private network IP (`{self.ip}`), "
+            "such as a VPN or split-horizon DNS address. Allowed for interactive `/discover`, "
+            "but model tool calls would be blocked. "
+            f"Run `/discover allow add {self.origin}` to allowlist it."
+        )
+
+    def banner_text(self) -> str:
+        if self.allowlisted:
+            return (
+                f"ℹ Private IP ({self.ip}) for {self.origin} — "
+                "in /discover allowlist (allowed for interactive and model tool calls)."
+            )
+        return (
+            f"⚠ Private IP ({self.ip}) for {self.origin} — "
+            "allowed interactively; model tool calls would be blocked. "
+            f"Run /discover allow add {self.origin} to allowlist."
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class FinderResult:
     index: int
     identifier: str
@@ -350,6 +385,190 @@ _DISCOVER_TOOLS_COMPLETIONS: tuple[tuple[str, str], ...] = (
     ("status", "Show current discover model tools state"),
 )
 
+_DISCOVER_ALLOW_COMPLETIONS: tuple[tuple[str, str], ...] = (
+    ("list", "Show private origins allowlisted for model discovery"),
+    ("add", "Allowlist a private HTTPS origin for model discovery"),
+    ("remove", "Remove a private origin from the model discovery allowlist"),
+)
+
+
+def _resolve_discover_config_path(ctx: PluginCommandActionContext) -> Path | None:
+    settings = ctx.settings
+    if settings is None:
+        return None
+    config_file = getattr(settings, "_config_file", None)
+    try:
+        from fast_agent.config import PREFERRED_CONFIG_FILENAME, find_config_in_directory
+        from fast_agent.paths import resolve_home_paths
+        from fast_agent.plugins.configuration import enabled_plugins_by_scope
+    except ImportError:
+        return Path(config_file) if config_file else None
+
+    project_config = (
+        Path(config_file)
+        if config_file
+        else resolve_home_paths(settings, cwd=ctx.session_cwd).root / PREFERRED_CONFIG_FILENAME
+    )
+    try:
+        _home_enabled, project_enabled = enabled_plugins_by_scope(settings)
+        in_project = "discover" in project_enabled
+    except Exception:
+        in_project = False
+
+    global_home_raw = getattr(settings, "_fast_agent_global_plugin_home", None)
+    if (
+        not in_project
+        and isinstance(global_home_raw, str)
+        and global_home_raw.strip()
+        and not _config_file_has_discover_config(project_config)
+    ):
+        global_home = Path(global_home_raw).expanduser()
+        return find_config_in_directory(global_home) or (global_home / PREFERRED_CONFIG_FILENAME)
+    return project_config
+
+
+def _config_file_has_discover_config(path: Path) -> bool:
+    if not path.exists():
+        return False
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    plugins = data.get("plugins")
+    if not isinstance(plugins, dict):
+        return False
+    config = plugins.get("config")
+    return isinstance(config, dict) and "discover" in config
+
+
+def _persist_private_origins_allowlist(
+    ctx: PluginCommandActionContext,
+    origins: list[str],
+) -> Path | None:
+    if ctx.settings is not None:
+        discover_cfg = ctx.settings.plugins.config.get("discover")
+        if not isinstance(discover_cfg, dict):
+            discover_cfg = {}
+            ctx.settings.plugins.config["discover"] = discover_cfg
+        discover_cfg["allow_private_origins"] = list(origins)
+
+    target_path = _resolve_discover_config_path(ctx)
+    if target_path is None:
+        return None
+    data: dict[str, Any] = {}
+    if target_path.exists():
+        loaded = yaml.safe_load(target_path.read_text(encoding="utf-8")) or {}
+        if isinstance(loaded, dict):
+            data = loaded
+    plugins = data.get("plugins")
+    if not isinstance(plugins, dict):
+        plugins = {}
+    config_map = plugins.get("config")
+    if not isinstance(config_map, dict):
+        config_map = {}
+    discover_cfg = config_map.get("discover")
+    if not isinstance(discover_cfg, dict):
+        discover_cfg = {}
+    if origins:
+        discover_cfg["allow_private_origins"] = list(origins)
+    else:
+        discover_cfg.pop("allow_private_origins", None)
+    config_map["discover"] = discover_cfg
+    plugins["config"] = config_map
+    data["plugins"] = plugins
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return target_path
+
+
+async def _handle_discover_allow_command(
+    ctx: PluginCommandActionContext,
+    tokens: list[str],
+) -> PluginCommandActionResult:
+    usage = "Usage: /discover allow [list | add <url-or-host> | remove <url-or-host>]"
+    action = tokens[1].lower() if len(tokens) >= 2 else "list"
+    current = sorted(_command_allowed_private_origins(ctx))
+
+    if action in {"list", "status", "show"}:
+        if len(tokens) > 2:
+            return PluginCommandActionResult(message=usage)
+        lines = ["### Discover private-network allowlist"]
+        if current:
+            lines.extend(["", "Model-facing discovery tools may access these private HTTPS origins:"])
+            lines.extend(f"- `{origin}`" for origin in current)
+        else:
+            lines.extend(
+                [
+                    "",
+                    "No private origins are currently allowlisted.",
+                    "",
+                    "Interactive `/discover <url>` permits VPN/split-DNS HTTPS hosts with a warning, "
+                    "while model tool calls block them unless allowlisted with "
+                    "`/discover allow add <url-or-host>`.",
+                ]
+            )
+        return PluginCommandActionResult(
+            message=f"Discover private allowlist: {len(current)} origin(s).",
+            markdown="\n".join(lines),
+        )
+
+    if action == "add":
+        if len(tokens) != 3:
+            return PluginCommandActionResult(message="Usage: /discover allow add <url-or-host>")
+        try:
+            origin = _normalize_private_origin(tokens[2])
+        except ValueError as exc:
+            return PluginCommandActionResult(message=f"Invalid private origin: {exc}")
+        already_present = origin in current
+        updated = sorted(set(current) | {origin})
+        try:
+            config_path = _persist_private_origins_allowlist(ctx, updated)
+        except OSError as exc:
+            return PluginCommandActionResult(message=f"Failed to save allowlist: {exc}")
+        lines = [
+            f"### Allowlisted `{origin}`" if not already_present else f"### `{origin}` is already allowlisted",
+            "",
+            "Both interactive `/discover` and model tool calls may now access this private HTTPS origin.",
+        ]
+        if config_path is not None:
+            lines.extend(["", f"*Persisted in `{config_path}`.*"])
+        return PluginCommandActionResult(
+            message=f"Allowlisted {origin} for discover.",
+            markdown="\n".join(lines),
+        )
+
+    if action in {"remove", "rm", "del", "delete"}:
+        if len(tokens) != 3:
+            return PluginCommandActionResult(message="Usage: /discover allow remove <url-or-host>")
+        try:
+            origin = _normalize_private_origin(tokens[2])
+        except ValueError as exc:
+            return PluginCommandActionResult(message=f"Invalid private origin: {exc}")
+        if origin not in current:
+            return PluginCommandActionResult(
+                message=f"Origin `{origin}` is not in the discover private allowlist."
+            )
+        updated = [entry for entry in current if entry != origin]
+        try:
+            config_path = _persist_private_origins_allowlist(ctx, updated)
+        except OSError as exc:
+            return PluginCommandActionResult(message=f"Failed to save allowlist: {exc}")
+        lines = [
+            f"### Removed `{origin}` from allowlist",
+            "",
+            "Model tool calls to this private HTTPS origin will now be blocked.",
+        ]
+        if config_path is not None:
+            lines.extend(["", f"*Persisted in `{config_path}`.*"])
+        return PluginCommandActionResult(
+            message=f"Removed {origin} from discover allowlist.",
+            markdown="\n".join(lines),
+        )
+
+    return PluginCommandActionResult(message=usage)
+
 
 async def complete_discover(
     ctx: PluginCommandCompletionContext,
@@ -361,6 +580,7 @@ async def complete_discover(
     if not completed:
         options = [
             ("tools", "Manage discover model tools (on|off|status)"),
+            ("allow", "Manage private-network origin allowlist (list|add|remove)"),
             *_DISCOVER_FLAG_COMPLETIONS,
         ]
         return [
@@ -375,6 +595,21 @@ async def complete_discover(
                 PluginCommandCompletion(value=val, detail=detail)
                 for val, detail in _DISCOVER_TOOLS_COMPLETIONS
                 if val.casefold().startswith(prefix)
+            ]
+        return []
+
+    if completed[0].casefold() == "allow":
+        if len(completed) == 1:
+            return [
+                PluginCommandCompletion(value=val, detail=detail)
+                for val, detail in _DISCOVER_ALLOW_COMPLETIONS
+                if val.casefold().startswith(prefix)
+            ]
+        if len(completed) == 2 and completed[1].casefold() in {"remove", "rm", "del", "delete"}:
+            return [
+                PluginCommandCompletion(value=origin, detail="Allowlisted private origin")
+                for origin in sorted(_command_allowed_private_origins(ctx))
+                if origin.casefold().startswith(prefix)
             ]
         return []
 
@@ -411,6 +646,8 @@ async def discover(ctx: PluginCommandActionContext) -> PluginCommandActionResult
             leading_tokens = []
         if leading_tokens and leading_tokens[0].lower() == "tools":
             return await _handle_discover_tools_command(ctx, leading_tokens)
+        if leading_tokens and leading_tokens[0].lower() == "allow":
+            return await _handle_discover_allow_command(ctx, leading_tokens)
     if not raw_args and ctx.is_tui:
         options = DiscoverOptions(query="")
     else:
@@ -630,24 +867,49 @@ async def _discover_url(
 ) -> PluginCommandActionResult:
     assert options.url is not None
     allowed_local = _command_allowed_local_origins(ctx, explicit_url=options.url)
+    configured_private = _command_allowed_private_origins(ctx)
+    normalized_url = _normalize_discovery_url(options.url)
+    private_notice = await asyncio.to_thread(
+        _inspect_private_origin_notice,
+        normalized_url,
+        configured_private,
+    )
+    effective_private = (
+        configured_private | {private_notice.origin}
+        if private_notice is not None
+        else configured_private
+    )
     try:
-        sources = await asyncio.to_thread(
-            _discover_url_sources,
-            options.url,
-            allowed_local_origins=allowed_local,
-        )
+        with _scoped_private_origins(effective_private):
+            sources = await asyncio.to_thread(
+                _discover_url_sources,
+                options.url,
+                allowed_local_origins=allowed_local,
+            )
     except (RuntimeError, ValueError, OSError) as exc:
         return PluginCommandActionResult(message=f"URL discovery failed: {exc}")
     if not sources:
+        if private_notice is not None:
+            return PluginCommandActionResult(
+                message=f"No discoverable resources at: {options.url}",
+                markdown=(
+                    f"{private_notice.markdown_notice()}\n\n"
+                    f"No discoverable resources at: `{options.url}`."
+                ),
+            )
         return PluginCommandActionResult(message=f"No discoverable resources at: {options.url}")
     if not ctx.is_tui:
-        return PluginCommandActionResult(markdown=_render_sources_markdown(options.url, sources))
-    return await _navigate_sources(
-        ctx,
-        options,
-        sources,
-        allowed_local_origins=allowed_local,
-    )
+        return PluginCommandActionResult(
+            markdown=_render_sources_markdown(options.url, sources, notice=private_notice)
+        )
+    with _scoped_private_origins(effective_private):
+        return await _navigate_sources(
+            ctx,
+            options,
+            sources,
+            allowed_local_origins=allowed_local,
+            private_notice=private_notice,
+        )
 
 
 async def _navigate_sources(
@@ -656,6 +918,7 @@ async def _navigate_sources(
     sources: list[DiscoverySource],
     *,
     allowed_local_origins: frozenset[str] | None = None,
+    private_notice: PrivateOriginNotice | None = None,
 ) -> PluginCommandActionResult:
     effective_local = (
         allowed_local_origins
@@ -663,7 +926,7 @@ async def _navigate_sources(
         else _command_allowed_local_origins(ctx, explicit_url=options.url)
     )
     while True:
-        source = await _SourcePicker(sources).run_async()
+        source = await _SourcePicker(sources, notice=private_notice).run_async()
         if source is None:
             return PluginCommandActionResult()
         result = await _navigate_source(
@@ -671,6 +934,7 @@ async def _navigate_sources(
             options,
             source,
             allowed_local_origins=effective_local,
+            private_notice=private_notice,
         )
         if result is not None:
             return result
@@ -682,6 +946,7 @@ async def _navigate_source(
     source: DiscoverySource,
     *,
     allowed_local_origins: frozenset[str] | None = None,
+    private_notice: PrivateOriginNotice | None = None,
 ) -> PluginCommandActionResult | None:
     effective_local = (
         allowed_local_origins
@@ -694,6 +959,7 @@ async def _navigate_source(
         choice = await _DiscoveryPicker(
             current,
             breadcrumb=tuple(level.title for level in levels),
+            notice=private_notice,
         ).run_async()
         if choice == "back":
             levels.pop()
@@ -1208,7 +1474,10 @@ def _discover_url_sources_impl(
                 fetched_cache[doc.url] = doc
             return
         with ThreadPoolExecutor(max_workers=min(4, len(pending))) as pool:
-            futures = {u: pool.submit(_fetch_one_optional, u, source_anchor) for u in pending}
+            futures = {
+                u: pool.submit(contextvars.copy_context().run, _fetch_one_optional, u, source_anchor)
+                for u in pending
+            }
             for u, fut in futures.items():
                 doc = fut.result()
                 fetched_cache[u] = doc
@@ -1225,13 +1494,15 @@ def _discover_url_sources_impl(
         ]
         with ThreadPoolExecutor(max_workers=4) as pool:
             root_future = pool.submit(
+                contextvars.copy_context().run,
                 _fetch_optional,
                 url,
                 source_url=url,
                 allowed_local_origins=effective_local,
             )
             wk_futures = {
-                u: pool.submit(_fetch_one_optional, u, url) for u in well_known_urls
+                u: pool.submit(contextvars.copy_context().run, _fetch_one_optional, u, url)
+                for u in well_known_urls
             }
             try:
                 document = root_future.result() or FetchedDocument(url, "", "", b"")
@@ -2423,11 +2694,106 @@ def _is_origin_locally_allowed(url: str, allowed_local_origins: frozenset[str]) 
     return _origin_url(url).casefold() in allowed_local_origins
 
 
+_ALLOWED_PRIVATE_ORIGINS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "_discover_allowed_private_origins", default=frozenset()
+)
+
+
+@contextmanager
+def _scoped_private_origins(origins: frozenset[str]):
+    token = _ALLOWED_PRIVATE_ORIGINS.set(origins)
+    try:
+        yield
+    finally:
+        _ALLOWED_PRIVATE_ORIGINS.reset(token)
+
+
+def _is_blocked_non_routable_ip(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    return addr.is_link_local or addr.is_unspecified or addr.is_multicast
+
+
+def _normalize_private_origin(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Origin or hostname cannot be empty.")
+    normalized = _normalize_discovery_url(cleaned)
+    parsed = urlsplit(normalized)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("Private origin allowlist entries must use HTTPS.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Private origin allowlist entries must not contain credentials.")
+    if _is_loopback_host(parsed.hostname):
+        raise ValueError("Loopback hosts use 'allow_local', not the private origin allowlist.")
+    return _origin_url(normalized).casefold()
+
+
+def _private_origins_from_config(config: dict[str, Any] | None) -> frozenset[str]:
+    """Derive opted-in private HTTPS origins strictly from user-owned plugin config."""
+    if not isinstance(config, dict):
+        return frozenset()
+    origins: set[str] = set()
+    for key in ("allow_private_origins", "allow_private_hosts"):
+        configured = config.get(key)
+        entries = (
+            [configured]
+            if isinstance(configured, str)
+            else (configured if isinstance(configured, list) else [])
+        )
+        for entry in entries:
+            if isinstance(entry, str) and entry.strip():
+                try:
+                    origins.add(_normalize_private_origin(entry))
+                except ValueError:
+                    continue
+    return frozenset(origins)
+
+
+def _is_origin_privately_allowed(
+    url: str,
+    allowed_private_origins: frozenset[str],
+) -> bool:
+    if not allowed_private_origins:
+        return False
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or _is_loopback_host(parsed.hostname):
+        return False
+    return _origin_url(url).casefold() in allowed_private_origins
+
+
+def _private_ip_error(
+    *,
+    hostname: str,
+    origin: str,
+    ip_str: str | None,
+    is_blocked_non_routable: bool,
+    source_hostname: str | None,
+) -> RuntimeError:
+    if source_hostname and source_hostname.casefold() == hostname.casefold():
+        if is_blocked_non_routable:
+            ip_detail = f" ({ip_str})" if ip_str else ""
+            return RuntimeError(
+                f"Host '{hostname}' resolved to a non-routable private network URL{ip_detail}."
+            )
+        ip_detail = f" ({ip_str})" if ip_str else ""
+        return RuntimeError(
+            f"Host '{hostname}' resolved to a private network IP{ip_detail}, which is blocked "
+            f"for model-initiated discovery. Run '/discover allow add {origin}' to allowlist this origin."
+        )
+    if source_hostname and _hostname_is_private(source_hostname, fail_closed=False):
+        return RuntimeError(
+            "A private discovery source cannot reference a different private host."
+        )
+    return RuntimeError("A public discovery source cannot reference a private network URL.")
+
+
 def _resolve_validated_peer_ips(
     hostname: str,
     port: int,
     *,
     allow_loopback: bool,
+    allow_private: bool = False,
     source_hostname: str | None = None,
 ) -> list[tuple[int, int, int, str, tuple[Any, ...]]]:
     """Resolve hostname freshly and validate EVERY returned IP before opening a socket."""
@@ -2437,23 +2803,95 @@ def _resolve_validated_peer_ips(
         raise RuntimeError(f"Could not resolve host '{hostname}': {exc}") from exc
     if not infos:
         raise RuntimeError(f"Host '{hostname}' resolved to no IP addresses.")
+    origin = _normalize_origin_parts("https", hostname, port)
     for info in infos:
         ip_str = str(info[4][0])
         addr = ipaddress.ip_address(ip_str)
         if allow_loopback and addr.is_loopback:
             continue
         if not addr.is_global:
-            if source_hostname and _hostname_is_private(source_hostname, fail_closed=False):
-                raise RuntimeError(
-                    "A private discovery source cannot reference a different private host."
-                )
-            raise RuntimeError("A public discovery source cannot reference a private network URL.")
+            blocked_non_routable = _is_blocked_non_routable_ip(addr)
+            if allow_private and not addr.is_loopback and not blocked_non_routable:
+                continue
+            raise _private_ip_error(
+                hostname=hostname,
+                origin=origin,
+                ip_str=ip_str,
+                is_blocked_non_routable=blocked_non_routable,
+                source_hostname=source_hostname,
+            )
     return infos
 
 
 _PARSE_DNS_CACHE: contextvars.ContextVar[dict[str, bool] | None] = contextvars.ContextVar(
     "_discover_parse_dns_cache", default=None
 )
+
+
+def _classify_hostname_ips(
+    hostname: str,
+    *,
+    fail_closed: bool = False,
+) -> tuple[bool, bool, str | None]:
+    """Return ``(has_private, has_blocked_non_routable, first_private_ip)`` for ``hostname``."""
+    lowered = hostname.casefold()
+    if lowered == "localhost" or lowered.endswith(".localhost"):
+        return True, False, None
+    try:
+        addr = ipaddress.ip_address(hostname)
+    except ValueError:
+        addr = None
+    if addr is not None:
+        if not addr.is_global:
+            return True, _is_blocked_non_routable_ip(addr), str(addr)
+        return False, False, None
+
+    try:
+        addresses = sorted(
+            {str(item[4][0]) for item in socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)}
+        )
+    except OSError as exc:
+        if fail_closed:
+            raise RuntimeError(f"Could not resolve host '{hostname}': {exc}") from exc
+        return False, False, None
+    if not addresses:
+        if fail_closed:
+            raise RuntimeError(f"Host '{hostname}' resolved to no IP addresses.")
+        return False, False, None
+
+    has_private = False
+    has_blocked = False
+    first_private_ip: str | None = None
+    for address in addresses:
+        ip_addr = ipaddress.ip_address(address)
+        if not ip_addr.is_global:
+            has_private = True
+            if first_private_ip is None:
+                first_private_ip = address
+            if _is_blocked_non_routable_ip(ip_addr):
+                has_blocked = True
+    return has_private, has_blocked, first_private_ip
+
+
+def _inspect_private_origin_notice(
+    url: str,
+    configured_private_origins: frozenset[str],
+) -> PrivateOriginNotice | None:
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or _is_loopback_host(parsed.hostname):
+        return None
+    has_private, has_blocked, first_private_ip = _classify_hostname_ips(
+        parsed.hostname,
+        fail_closed=False,
+    )
+    if not has_private or has_blocked or not first_private_ip:
+        return None
+    origin = _origin_url(url).casefold()
+    return PrivateOriginNotice(
+        origin=origin,
+        ip=first_private_ip,
+        allowlisted=origin in configured_private_origins,
+    )
 
 
 def _hostname_is_private(hostname: str, *, fail_closed: bool = False) -> bool:
@@ -2467,26 +2905,13 @@ def _hostname_is_private(hostname: str, *, fail_closed: bool = False) -> bool:
     cache = None if fail_closed else _PARSE_DNS_CACHE.get()
     if cache is not None and lowered in cache:
         return cache[lowered]
-    try:
-        addresses = {
-            item[4][0] for item in socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
-        }
-    except OSError as exc:
-        if fail_closed:
-            raise RuntimeError(f"Could not resolve host '{hostname}': {exc}") from exc
-        if cache is not None:
-            cache[lowered] = False
-        return False
-    if not addresses:
-        if fail_closed:
-            raise RuntimeError(f"Host '{hostname}' resolved to no IP addresses.")
-        if cache is not None:
-            cache[lowered] = False
-        return False
-    is_private = any(not ipaddress.ip_address(address).is_global for address in addresses)
+    has_private, _has_blocked, _first_ip = _classify_hostname_ips(
+        hostname,
+        fail_closed=fail_closed,
+    )
     if cache is not None:
-        cache[lowered] = is_private
-    return is_private
+        cache[lowered] = has_private
+    return has_private
 
 
 def _validate_http_target(
@@ -2495,6 +2920,7 @@ def _validate_http_target(
     source_url: str,
     at_connect: bool = False,
     allowed_local_origins: frozenset[str] | None = None,
+    allowed_private_origins: frozenset[str] | None = None,
 ) -> None:
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -2514,14 +2940,27 @@ def _validate_http_target(
     if at_connect and parsed.scheme != "https":
         raise RuntimeError("Remote discovery URLs must use HTTPS.")
 
+    effective_private = (
+        allowed_private_origins
+        if allowed_private_origins is not None
+        else _ALLOWED_PRIVATE_ORIGINS.get()
+    )
+
     # Always check target IP/DNS (never exempt equal non-loopback hostnames from private-IP checks)
-    if _hostname_is_private(parsed.hostname, fail_closed=at_connect):
-        source_hostname = urlsplit(source_url).hostname
-        if source_hostname and _hostname_is_private(source_hostname, fail_closed=False):
-            raise RuntimeError(
-                "A private discovery source cannot reference a different private host."
-            )
-        raise RuntimeError("A public discovery source cannot reference a private network URL.")
+    has_private, has_blocked, first_private_ip = _classify_hostname_ips(
+        parsed.hostname,
+        fail_closed=at_connect,
+    )
+    if has_private:
+        if not has_blocked and _is_origin_privately_allowed(url, effective_private):
+            return
+        raise _private_ip_error(
+            hostname=parsed.hostname,
+            origin=_origin_url(url).casefold(),
+            ip_str=first_private_ip,
+            is_blocked_non_routable=has_blocked,
+            source_hostname=urlsplit(source_url).hostname,
+        )
 
 
 def _connect_pinned_socket(
@@ -2537,10 +2976,12 @@ def _connect_pinned_socket(
     allow_loopback = _is_origin_locally_allowed(target_url, allowed_local_origins)
     if not allow_loopback and scheme != "https":
         raise RuntimeError("Remote discovery URLs must use HTTPS.")
+    allow_private = _is_origin_privately_allowed(target_url, _ALLOWED_PRIVATE_ORIGINS.get())
     infos = _resolve_validated_peer_ips(
         host,
         port,
         allow_loopback=allow_loopback,
+        allow_private=allow_private,
         source_hostname=urlsplit(source_url).hostname,
     )
     last_err: OSError | None = None
@@ -2728,8 +3169,15 @@ def _item_result(item: DiscoveryItem) -> FinderResult:
     )
 
 
-def _render_sources_markdown(url: str, sources: list[DiscoverySource]) -> str:
+def _render_sources_markdown(
+    url: str,
+    sources: list[DiscoverySource],
+    *,
+    notice: PrivateOriginNotice | None = None,
+) -> str:
     lines = [f"# URL discovery for `{url}`", ""]
+    if notice is not None:
+        lines.extend([notice.markdown_notice(), ""])
     for source in sources:
         lines.extend(
             [
@@ -2792,14 +3240,19 @@ def _configured_registry_urls(ctx: PluginCommandActionContext) -> list[str]:
     return _resolve_registry_urls(_discover_plugin_config(ctx))
 
 
-def _discover_plugin_config(ctx: PluginCommandActionContext) -> dict[str, Any]:
-    if ctx.settings is None:
+def _discover_plugin_config(ctx: Any) -> dict[str, Any]:
+    settings = getattr(ctx, "settings", None)
+    if settings is None:
         return {}
 
     merged: dict[str, Any] = {}
-    names = list(dict.fromkeys(("discover", "discover-dev", ctx.command_name)))
-    for name in names:
-        config = ctx.settings.plugins.config.get(name)
+    candidate_names = ["discover", "discover-dev"]
+    for attr in ("plugin_name", "command_name"):
+        val = getattr(ctx, attr, None)
+        if isinstance(val, str) and val:
+            candidate_names.append(val)
+    for name in dict.fromkeys(candidate_names):
+        config = settings.plugins.config.get(name)
         if isinstance(config, dict):
             merged.update(config)
     return merged
@@ -2815,6 +3268,25 @@ def _command_allowed_local_origins(
         else getattr(ctx, "config", None)
     )
     return _explicit_local_origin_set(explicit_url) | _local_origins_from_config(config)
+
+
+def _command_allowed_private_origins(ctx: Any) -> frozenset[str]:
+    config = (
+        _discover_plugin_config(ctx)
+        if hasattr(ctx, "settings")
+        else getattr(ctx, "config", None)
+    )
+    return _private_origins_from_config(config)
+
+
+def _tool_allowed_private_origins(ctx: Any) -> frozenset[str]:
+    merged: dict[str, Any] = {}
+    if getattr(ctx, "settings", None) is not None:
+        merged.update(_discover_plugin_config(ctx))
+    direct_config = getattr(ctx, "config", None)
+    if isinstance(direct_config, dict):
+        merged.update(direct_config)
+    return _private_origins_from_config(merged)
 
 
 def _build_ard_query_payload(
@@ -3131,9 +3603,24 @@ def _item_kind_style(item: DiscoveryItem) -> tuple[str, bool]:
     return ("class:muted", False)
 
 
+def _private_notice_window(notice: PrivateOriginNotice) -> Window:
+    style = "ansicyan" if notice.allowlisted else "ansiyellow"
+    return Window(
+        FormattedTextControl(lambda: [(style, notice.banner_text())]),
+        height=Dimension(min=1, max=3),
+        wrap_lines=True,
+    )
+
+
 class _SourcePicker:
-    def __init__(self, sources: list[DiscoverySource]) -> None:
+    def __init__(
+        self,
+        sources: list[DiscoverySource],
+        *,
+        notice: PrivateOriginNotice | None = None,
+    ) -> None:
         self.sources = sources
+        self.notice = notice
         self.index = 0
         control = FormattedTextControl(
             self._render,
@@ -3148,8 +3635,9 @@ class _SourcePicker:
             ),
             height=Dimension.exact(1),
         )
+        body_windows = [_private_notice_window(notice), window, footer] if notice else [window, footer]
         self.app: Application[DiscoverySource | None] = Application(
-            layout=Layout(Frame(HSplit([window, footer]), title="URL discovery sources")),
+            layout=Layout(Frame(HSplit(body_windows), title="URL discovery sources")),
             key_bindings=self._bindings(),
             style=build_picker_style(),
             full_screen=False,
@@ -3210,9 +3698,16 @@ class _SourcePicker:
 
 
 class _DiscoveryPicker:
-    def __init__(self, source: DiscoverySource, *, breadcrumb: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        source: DiscoverySource,
+        *,
+        breadcrumb: tuple[str, ...],
+        notice: PrivateOriginNotice | None = None,
+    ) -> None:
         self.source = source
         self.breadcrumb = breadcrumb
+        self.notice = notice
         self.index = 0
         control = FormattedTextControl(
             self._render,
@@ -3229,8 +3724,9 @@ class _DiscoveryPicker:
             FormattedTextControl(self._render_footer),
             height=Dimension.exact(1),
         )
+        body_windows = [_private_notice_window(notice), window, footer] if notice else [window, footer]
         self.app: Application[DiscoveryItem | str | None] = Application(
-            layout=Layout(Frame(HSplit([window, footer]), title=self._title())),
+            layout=Layout(Frame(HSplit(body_windows), title=self._title())),
             key_bindings=self._bindings(),
             style=build_picker_style(),
             full_screen=False,
@@ -4899,6 +5395,7 @@ def _build_guarded_mcp_settings(
     settings_data: dict[str, Any],
     *,
     allowed_local_origins: frozenset[str] | None = None,
+    allowed_private_origins: frozenset[str] | None = None,
 ) -> MCPServerSettings:
     if "disallow_private_networks" not in MCPServerSettings.model_fields:
         raise RuntimeError(
@@ -4909,6 +5406,24 @@ def _build_guarded_mcp_settings(
     guarded["disallow_private_networks"] = True
     if allowed_local_origins:
         guarded["allowed_local_origins"] = sorted(allowed_local_origins)
+    effective_private = (
+        allowed_private_origins
+        if allowed_private_origins is not None
+        else _ALLOWED_PRIVATE_ORIGINS.get()
+    )
+    target_url = _str(guarded.get("url")).strip()
+    if target_url and _is_origin_privately_allowed(target_url, effective_private):
+        if "allowed_private_origins" in MCPServerSettings.model_fields:
+            guarded["allowed_private_origins"] = sorted(effective_private)
+        else:
+            parsed_target = urlsplit(target_url)
+            if parsed_target.hostname:
+                has_private, has_blocked, _ip = _classify_hostname_ips(
+                    parsed_target.hostname,
+                    fail_closed=False,
+                )
+                if has_private and not has_blocked:
+                    guarded["disallow_private_networks"] = False
     return MCPServerSettings.model_validate(guarded)
 
 
@@ -5616,14 +6131,16 @@ async def discover_search(
         raise ValueError("'registry' can only be used with 'query'.")
 
     allowed_local = _local_origins_from_config(getattr(ctx, "config", None))
+    allowed_private = _tool_allowed_private_origins(ctx)
 
     if clean_url:
         normalized_url = _normalize_discovery_url(clean_url)
-        sources = await asyncio.to_thread(
-            _discover_url_sources,
-            normalized_url,
-            allowed_local_origins=allowed_local,
-        )
+        with _scoped_private_origins(allowed_private):
+            sources = await asyncio.to_thread(
+                _discover_url_sources,
+                normalized_url,
+                allowed_local_origins=allowed_local,
+            )
         normalized_kind = kind.strip().lower() if kind else None
         all_results: list[DiscoverItem] = []
         seen_results: dict[tuple[str, str | None, str], int] = {}
@@ -5682,15 +6199,16 @@ async def discover_search(
         if registry
         else _configured_registry_url_from_tool_ctx(ctx)
     )
-    results, referrals, warnings = await _search_ard_split(
-        target_registry,
-        clean_query,
-        federation="auto",
-        follow_referrals=False,
-        page_size=effective_limit,
-        filters=merged_filters or None,
-        allowed_local_origins=allowed_local,
-    )
+    with _scoped_private_origins(allowed_private):
+        results, referrals, warnings = await _search_ard_split(
+            target_registry,
+            clean_query,
+            federation="auto",
+            follow_referrals=False,
+            page_size=effective_limit,
+            filters=merged_filters or None,
+            allowed_local_origins=allowed_local,
+        )
     return {
         "mode": "search",
         "target": target_registry,
@@ -5766,7 +6284,34 @@ async def discover_connect_mcp(
         )
 
     allowed_local = _local_origins_from_config(getattr(ctx, "config", None))
+    allowed_private = _tool_allowed_private_origins(ctx)
 
+    with _scoped_private_origins(allowed_private):
+        return await _discover_connect_mcp_impl(
+            ctx,
+            runtime=runtime,
+            card_url=card_url,
+            server_card=server_card,
+            endpoint_url=endpoint_url,
+            transport=transport,
+            digest=digest,
+            server_name=server_name,
+            allowed_local=allowed_local,
+        )
+
+
+async def _discover_connect_mcp_impl(
+    ctx: PluginToolContext,
+    *,
+    runtime: Any,
+    card_url: str | None,
+    server_card: dict[str, Any] | None,
+    endpoint_url: str | None,
+    transport: str,
+    digest: str | None,
+    server_name: str | None,
+    allowed_local: frozenset[str],
+) -> DiscoverConnectResult:
     card_data: dict[str, Any] | None = None
     card_source: str | None = None
     if server_card is not None:
@@ -5894,19 +6439,21 @@ async def discover_fetch_skill(
     Set `install=True` only when the user asks to save the skill locally. Not for already-installed local skills or local files.
     """
     allowed_local = _local_origins_from_config(getattr(ctx, "config", None))
+    allowed_private = _tool_allowed_private_origins(ctx)
     destination_root: Path | None = None
     if install:
         settings = getattr(ctx, "settings", None)
         session_cwd = getattr(ctx, "session_cwd", None) or Path.cwd()
         destination_root = get_manager_directory(settings, cwd=session_cwd)
-    raw = await asyncio.to_thread(
-        _read_skill_artifact_sync,
-        _normalize_discovery_url(url),
-        media_type=media_type,
-        digest=digest,
-        destination_root=destination_root,
-        allowed_local_origins=allowed_local,
-    )
+    with _scoped_private_origins(allowed_private):
+        raw = await asyncio.to_thread(
+            _read_skill_artifact_sync,
+            _normalize_discovery_url(url),
+            media_type=media_type,
+            digest=digest,
+            destination_root=destination_root,
+            allowed_local_origins=allowed_local,
+        )
     installed_path = raw["installed_path"]
     if installed_path:
         next_step = (
