@@ -1,6 +1,6 @@
 {
   "schema": "fast-agent.pricing/v1",
-  "catalog_version": "2026-11-28.1",
+  "catalog_version": "2026-12-02.1",
   "currency": "USD",
   "unit": "usd_per_million_tokens",
   "rules": [
@@ -4250,6 +4250,28 @@
         "input": "0.35",
         "output": "0.75",
         "cache_read": "0.35"
+      }
+    },
+    {
+      "id": "amazon-ergo-hf-amazon-bedrock",
+      "match": {
+        "model": {
+          "values": [
+            "amazon-fmr/ergo"
+          ],
+          "strip_after": ":"
+        },
+        "providers": [
+          "hf"
+        ],
+        "upstream_providers": [
+          "amazon-bedrock"
+        ]
+      },
+      "rates": {
+        "input": "1.00",
+        "cache_read": "0.03",
+        "output": "3.00"
       }
     }
   ]
