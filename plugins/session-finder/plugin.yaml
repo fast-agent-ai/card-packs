@@ -1,6 +1,6 @@
 schema_version: 3
 name: session-finder
-version: 0.4.1
+version: 0.4.2
 requires_fast_agent: ">=0.10.50"
 description: "Cross-directory session discovery, FTS5 search, directory activity overview, grounded /sessions ask, and smart Herdr/tmux resume."
 commands:

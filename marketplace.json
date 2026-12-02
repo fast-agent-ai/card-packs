@@ -58,8 +58,8 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/session-html",
-      "version": "0.1.1",
-      "path_oid": "9106c1537077406ae540c3459f422732ae2b6c3b",
+      "version": "0.1.2",
+      "path_oid": "f0dc0560e37564a5369fda9714e9a3a5dbd67b9b",
       "requires_fast_agent": ">=0.7.0"
     },
     {
@@ -98,8 +98,8 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/llm-perf",
-      "version": "0.3.0",
-      "path_oid": "2549b713ad1aea893c4c5b411aa42d6bbe1e7938",
+      "version": "0.3.1",
+      "path_oid": "03454ff79192fc1c8685e2edc52fd6062f09018d",
       "requires_fast_agent": ">=0.10.43"
     },
     {
@@ -108,9 +108,9 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/usage-tracker",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "requires_fast_agent": ">=0.10.43",
-      "path_oid": "961ec022d3d61289985d2bebdb48a406ee89158f"
+      "path_oid": "1e23b96462b2993a72f7f74f65c751e6bfbdd5b0"
     },
     {
       "name": "mermaid-render",
@@ -128,9 +128,9 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/session-finder",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "requires_fast_agent": ">=0.10.50",
-      "path_oid": "9c619cbe96097b0aa3c1d95cc1ac1f2af6405a04"
+      "path_oid": "087e6e364bcab47d1b5d7aad64c35f4a8986eb6b"
     }
   ],
   "plugin_bundles": [

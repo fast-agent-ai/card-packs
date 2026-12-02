@@ -390,7 +390,11 @@ async def complete_stats(
                 "--all", detail="Scan arbitrary nested trees (not only .fast-agent/sessions)"
             ),
         ]
-        return [item for item in items if not current or item.value.startswith(current)]
+        return [
+            item
+            for item in items
+            if item.value not in completed and (not current or item.value.startswith(current))
+        ]
 
     if completed[-1] == "--machine":
         return _machine_completions(ctx, current, include_local=True)

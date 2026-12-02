@@ -17,6 +17,8 @@ if TYPE_CHECKING:
     from fast_agent.command_actions import (
         PluginCommandActionContext,
         PluginCommandActionResult,
+        PluginCommandCompletion,
+        PluginCommandCompletionContext,
     )
     from fast_agent.llm.usage_tracking import TurnUsage
     from fast_agent.plugins import PluginPostUserTurnContext
@@ -669,6 +671,21 @@ _LEGEND = (
     "tools > process. Calls whose output arrived in one burst count as wait and are "
     "excluded from tok/s._"
 )
+
+
+async def complete_performance(
+    ctx: PluginCommandCompletionContext,
+) -> list[PluginCommandCompletion]:
+    from fast_agent.command_actions import PluginCommandCompletion
+
+    if ctx.completed_tokens:
+        return []
+    current = ctx.current_token.casefold()
+    items = [
+        PluginCommandCompletion("summary", detail="Timing phases by user turn (default)"),
+        PluginCommandCompletion("detail", detail="Per-call TTFT, streaming, and tok/s"),
+    ]
+    return [item for item in items if not current or item.value.startswith(current)]
 
 
 async def performance_report(

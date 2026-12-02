@@ -1168,12 +1168,25 @@ def _complete_sessions_sync(
     completed = tuple(t.casefold() for t in (ctx.completed_tokens or ()))
     current = ctx.current_token or ""
     cur_low = current.casefold()
+    used_tokens = set(completed[1:])
 
     results: list[Any] = []
 
-    def _add(value: str, detail: str | None = None) -> None:
+    def _add(value: str, detail: str | None = None, *, unique: bool = False) -> None:
+        if unique and value.casefold() in used_tokens:
+            return
         if not cur_low or value.casefold().startswith(cur_low):
             results.append(_completion_item(value, detail=detail))
+
+    def _add_workspaces() -> None:
+        if not db_path.is_file():
+            return
+        try:
+            with store_mod.FinderStore(db_path, read_only=True) as store:
+                for short_dir in store.distinct_short_dirs():
+                    _add(f"@{short_dir}", "Filter by workspace", unique=True)
+        except Exception:
+            pass
 
     if not completed:
         sub_details = {
@@ -1193,65 +1206,99 @@ def _complete_sessions_sync(
         }
         for sub_name in _SUBCOMMANDS:
             _add(sub_name, sub_details.get(sub_name))
-
-        if db_path.is_file():
-            try:
-                with store_mod.FinderStore(db_path) as store:
-                    for short_dir in store.distinct_short_dirs():
-                        _add(f"@{short_dir}", "Filter by workspace")
-            except Exception:
-                pass
+        _add_workspaces()
         return results
 
     first = completed[0]
     if first == "dirs":
-        for w in _DIR_WINDOWS:
-            _add(w, "Time window")
+        if not any(w in used_tokens for w in _DIR_WINDOWS):
+            for w in _DIR_WINDOWS:
+                _add(w, "Time window")
         for flag, desc in (
             ("--browse", "Open interactive dirs browser"),
             ("--all", "Include hidden dirs and worker sessions"),
             ("--plain", "Disable ANSI color"),
         ):
-            _add(flag, desc)
+            _add(flag, desc, unique=True)
         return results
 
-    if first in ("show", "open") and db_path.is_file():
-        try:
-            with store_mod.FinderStore(db_path) as store:
-                hits = store.search(models.ParsedQuery(raw=""), limit=15)
-                for hit in hits:
-                    c = hit.card
-                    detail = f"{c.short_dir} · {c.display_title[:48]}"
-                    if not cur_low or cur_low in c.session_id.casefold():
-                        results.append(_completion_item(c.session_id, detail=detail))
-        except Exception:
-            pass
-        if first == "open":
-            for flag, desc in (
-                ("--pane", "Open in sibling Herdr/tmux pane"),
-                ("--here", "Prefill /resume here"),
-                ("--copy", "Copy launch command"),
-            ):
-                _add(flag, desc)
+    if first in ("show", "open"):
+        has_id = any(not tok.startswith("-") for tok in completed[1:])
+        if not has_id and db_path.is_file():
+            try:
+                with store_mod.FinderStore(db_path, read_only=True) as store:
+                    hits = store.search(models.ParsedQuery(raw=""), limit=30)
+                    for hit in hits:
+                        c = hit.card
+                        detail = f"{c.short_dir} · {c.display_title[:48]}"
+                        if (
+                            not cur_low
+                            or cur_low in c.session_id.casefold()
+                            or cur_low in detail.casefold()
+                        ):
+                            results.append(_completion_item(c.session_id, detail=detail))
+            except Exception:
+                pass
+        if first == "show":
+            _add("--plain", "Disable ANSI color", unique=True)
+        else:
+            mode_flags = ("--pane", "--here", "--copy")
+            if not any(flag in used_tokens for flag in mode_flags):
+                for flag, desc in (
+                    ("--pane", "Open in sibling Herdr/tmux pane"),
+                    ("--here", "Prefill /resume here"),
+                    ("--copy", "Copy launch command"),
+                ):
+                    _add(flag, desc, unique=True)
+        return results
+
+    if first == "sweep":
+        for flag, desc in (
+            ("--all", "Sweep entire home directory without depth cap"),
+            ("--dry-run", "Preview without writing to index"),
+            ("--plain", "Disable ANSI color"),
+        ):
+            _add(flag, desc, unique=True)
+        return results
+
+    if first == "status":
+        _add("--plain", "Disable ANSI color", unique=True)
+        return results
+
+    if first in ("ask", "?"):
+        _add("--fast", "Use local FTS/keyword ranking without LLM rerank", unique=True)
+        return results
+
+    if first in ("all", "here", "live"):
+        _add_workspaces()
+        for token, desc in (
+            ("since:7d", "Last 7 days"),
+            ("since:30d", "Last 30 days"),
+            ("is:pinned", "Pinned sessions only"),
+            ("is:live", "Live Herdr/tmux sessions only"),
+            ("is:fork", "Forked sessions only"),
+            ("is:workers", "Include worker/subagent sessions"),
+            ("dir:", "Filter by workspace directory"),
+            ("model:", "Filter by model name"),
+        ):
+            _add(token, desc, unique=True)
         return results
 
     if first in ("hide", "unhide") and db_path.is_file():
         try:
-            with store_mod.FinderStore(db_path) as store:
-                for home_rec in store.list_homes(include_hidden=True):
+            with store_mod.FinderStore(db_path, read_only=True) as store:
+                homes = store.list_homes(include_hidden=(first == "unhide"))
+                for home_rec in homes:
+                    if first == "unhide" and not home_rec.hidden:
+                        continue
                     label = models.short_directory_label(home_rec.workspace_dir or home_rec.home_dir)
                     _add(label, models.collapse_home(home_rec.workspace_dir or home_rec.home_dir))
         except Exception:
             pass
         return results
 
-    if current.startswith("@") and db_path.is_file():
-        try:
-            with store_mod.FinderStore(db_path) as store:
-                for short_dir in store.distinct_short_dirs():
-                    _add(f"@{short_dir}", "Filter by workspace")
-        except Exception:
-            pass
+    if current.startswith("@"):
+        _add_workspaces()
         return results
 
     return results

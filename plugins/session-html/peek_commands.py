@@ -23,6 +23,10 @@ from fast_agent.ui.display_suppression import suppress_interactive_display
 from fast_agent.ui.progress_display import progress_display
 
 if TYPE_CHECKING:
+    from fast_agent.command_actions import (
+        PluginCommandCompletion,
+        PluginCommandCompletionContext,
+    )
     from fast_agent.types import PromptMessageExtended
 
 
@@ -41,6 +45,32 @@ async def peek(ctx: PluginCommandActionContext) -> PluginCommandActionResult:
         ctx.load_message_history(history)
 
     return PluginCommandActionResult(markdown=response.strip() or "_No response._")
+
+
+async def complete_html_summary(
+    ctx: PluginCommandCompletionContext,
+) -> list[PluginCommandCompletion]:
+    from fast_agent.command_actions import PluginCommandCompletion
+
+    completed = tuple(token.casefold() for token in ctx.completed_tokens)
+    if completed and completed[-1] in {"--port", "--max-chars", "--ask", "--question", "--focus"}:
+        return []
+
+    current = ctx.current_token.casefold()
+    used = set(completed)
+    options = [
+        ("--serve", "Serve summary over local HTTP (default)"),
+        ("--no-serve", "Write HTML file without starting local HTTP server"),
+        ("--port", "Port for local HTTP server"),
+        ("--max-chars", "Maximum conversation characters to include"),
+        ("--full", "Include full conversation without truncation"),
+        ("--ask", "Focus the summary on a specific question"),
+    ]
+    return [
+        PluginCommandCompletion(value=flag, detail=detail)
+        for flag, detail in options
+        if flag not in used and (not current or flag.startswith(current))
+    ]
 
 
 async def html_summary(ctx: PluginCommandActionContext) -> PluginCommandActionResult:

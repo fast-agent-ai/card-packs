@@ -684,6 +684,97 @@ class ToolsAndCommandsTests(unittest.TestCase):
         dirs_items = asyncio.run(session_finder.complete_sessions(ctx_dirs))
         self.assertIn("30d", {c.value for c in dirs_items})
 
+        # After a window is already given, dirs should only offer unused flags.
+        ctx_dirs_after = SimpleNamespace(
+            command_name="sessions",
+            arguments="dirs 7d --plain ",
+            current_token="",
+            completed_tokens=("dirs", "7d", "--plain"),
+            settings=settings,
+            session_cwd=self.ws_a,
+        )
+        dirs_after_values = {c.value for c in asyncio.run(session_finder.complete_sessions(ctx_dirs_after))}
+        self.assertEqual(dirs_after_values, {"--browse", "--all"})
+
+        # show/open after an id should only offer flags, not repeat session ids.
+        ctx_show_after = SimpleNamespace(
+            command_name="sessions",
+            arguments=f"show {self.card_a.session_id} ",
+            current_token="",
+            completed_tokens=("show", self.card_a.session_id),
+            settings=settings,
+            session_cwd=self.ws_a,
+        )
+        self.assertEqual(
+            {c.value for c in asyncio.run(session_finder.complete_sessions(ctx_show_after))},
+            {"--plain"},
+        )
+
+        ctx_open_after = SimpleNamespace(
+            command_name="sessions",
+            arguments=f"open {self.card_a.session_id} ",
+            current_token="",
+            completed_tokens=("open", self.card_a.session_id),
+            settings=settings,
+            session_cwd=self.ws_a,
+        )
+        self.assertEqual(
+            {c.value for c in asyncio.run(session_finder.complete_sessions(ctx_open_after))},
+            {"--pane", "--here", "--copy"},
+        )
+
+        # sweep, status, ask, and scope subcommands should offer contextual flags/filters.
+        ctx_sweep = SimpleNamespace(
+            command_name="sessions",
+            arguments="sweep --all ",
+            current_token="",
+            completed_tokens=("sweep", "--all"),
+            settings=settings,
+            session_cwd=self.ws_a,
+        )
+        self.assertEqual(
+            {c.value for c in asyncio.run(session_finder.complete_sessions(ctx_sweep))},
+            {"--dry-run", "--plain"},
+        )
+
+        ctx_status = SimpleNamespace(
+            command_name="sessions",
+            arguments="status ",
+            current_token="",
+            completed_tokens=("status",),
+            settings=settings,
+            session_cwd=self.ws_a,
+        )
+        self.assertEqual(
+            {c.value for c in asyncio.run(session_finder.complete_sessions(ctx_status))},
+            {"--plain"},
+        )
+
+        ctx_ask = SimpleNamespace(
+            command_name="sessions",
+            arguments="ask what did we do ",
+            current_token="",
+            completed_tokens=("ask", "what", "did", "we", "do"),
+            settings=settings,
+            session_cwd=self.ws_a,
+        )
+        self.assertEqual(
+            {c.value for c in asyncio.run(session_finder.complete_sessions(ctx_ask))},
+            {"--fast"},
+        )
+
+        ctx_all = SimpleNamespace(
+            command_name="sessions",
+            arguments="all ",
+            current_token="",
+            completed_tokens=("all",),
+            settings=settings,
+            session_cwd=self.ws_a,
+        )
+        all_values = {c.value for c in asyncio.run(session_finder.complete_sessions(ctx_all))}
+        self.assertIn("@proj-a", all_values)
+        self.assertIn("is:pinned", all_values)
+
     def test_sessions_command_status_dirs_show(self) -> None:
         res_status = asyncio.run(session_finder.sessions_command(self._make_ctx("status --plain")))
         self.assertIn("Index Status", res_status.message)
