@@ -295,6 +295,7 @@ async def on_post_user_turn(
         except Exception:
             _LOGGER.debug("usage-tracker failed to schedule pricing update", exc_info=True)
 
+    core_rendered = getattr(ctx, "core_rendered", frozenset()) or frozenset()
     lines: list[str] = []
     usage_token: str | None = None
 
@@ -306,10 +307,10 @@ async def on_post_user_turn(
         usage_token = cost_display.usage_token if cost_display is not None else None
         if _bool_setting(config, "show_cost", True):
             await pricing.report_session_cost_to_herdr(usage_token)
-            if cost_display is not None and cost_display.display:
+            if "cost" not in core_rendered and cost_display is not None and cost_display.display:
                 lines.append(cost_display.display)
 
-    if _bool_setting(config, "show_perf", True):
+    if _bool_setting(config, "show_perf", True) and "perf" not in core_rendered:
         perf_line = perf.display_perf(ctx)
         if perf_line:
             lines.append(perf_line)
