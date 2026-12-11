@@ -107,6 +107,13 @@ The bundled catalog currently includes:
   Copilot matches Standard only. These are token estimates, not invoices;
   account free quotas, grounding queries and other non-token charges are excluded.
 
+- [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra):
+  same published text rates as GPT-6.2 Astra on Standard, Fast (2×), and Batch
+  (0.5×). Above 272,000 input tokens the higher rate applies to the **whole
+  request**. Ultrafast and Flex are not priced. Codex Standard/Fast estimates
+  are API list-price equivalents, not subscription charges; no Copilot rate is
+  claimed. [Audio understanding](https://developers.openai.com/api/docs/guides/audio-understanding)
+  is billed at 1,200 input tokens/minute (about 600 context tokens/minute).
 - GPT-6.2 Astra and GPT-6.2 Sol: published OpenAI rates checked November 17,
   2026 ([pricing](https://developers.openai.com/api/docs/pricing),
   [Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra),

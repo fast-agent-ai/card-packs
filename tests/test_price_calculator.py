@@ -1252,6 +1252,27 @@ class PriceCalculatorTests(unittest.TestCase):
                     }
                     self.assertEqual(1, self.plugin.calculate_price((turn,)).unpriced_calls)
 
+    def test_gpt_63_astra_costs_match_62_on_shared_tiers(self):
+        for provider, tiers in (
+            ("responses", ("standard", "fast", "batch")),
+            ("openai", ("standard", "priority", "batch")),
+            ("codexresponses", ("standard", "fast")),
+        ):
+            for tier in tiers:
+                for prompt in (272_000, 272_001):
+                    with self.subTest(provider=provider, tier=tier, prompt=prompt):
+                        usage = dict(provider=provider, service_tier=tier, prompt=prompt,
+                                     cached=20_000, cache_write=10_000, output=10_000)
+                        old = self.plugin.calculate_price((_turn("gpt-6.2-astra", **usage),))
+                        new = self.plugin.calculate_price((_turn("gpt-6.3-astra", **usage),))
+                        self.assertEqual(0, new.unpriced_calls)
+                        self.assertGreater(old.usd, 0)
+                        self.assertAlmostEqual(old.usd, new.usd)
+        for provider, tier in (("responses", "ultrafast"), ("responses", "flex"), ("copilot", "standard")):
+            turn = _turn("gpt-6.3-astra", provider=provider, service_tier=tier,
+                         prompt=1_000, output=100)
+            self.assertEqual(1, self.plugin.calculate_price((turn,)).unpriced_calls)
+
     def test_gpt_62_standard_prices_cover_cache_partitions_and_boundary(self):
         # Published full-request tariffs: 272,000 is short; the next token is long.
         for model, expected_costs in (
