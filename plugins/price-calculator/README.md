@@ -110,9 +110,9 @@ The bundled catalog currently includes:
 - [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra):
   same published text rates as GPT-6.2 Astra on Standard, Fast (2×), and Batch
   (0.5×). Above 272,000 input tokens the higher rate applies to the **whole
-  request**. Ultrafast and Flex are not priced. Codex Standard/Fast estimates
-  are API list-price equivalents, not subscription charges; no Copilot rate is
-  claimed. [Audio understanding](https://developers.openai.com/api/docs/guides/audio-understanding)
+  request**. Ultrafast and Flex are not priced. Codex Standard/Fast and
+  Copilot Standard estimates are API list-price equivalents, not subscription
+  charges. [Audio understanding](https://developers.openai.com/api/docs/guides/audio-understanding)
   is billed at 1,200 input tokens/minute (about 600 context tokens/minute).
 - GPT-6.2 Astra and GPT-6.2 Sol: published OpenAI rates checked November 17,
   2026 ([pricing](https://developers.openai.com/api/docs/pricing),
@@ -263,13 +263,20 @@ The bundled catalog currently includes:
   shown on DeepInfra's model page after its 5% discount (list `$0.30`/`$0.03`/
   `$1.00`); the router's `usage.estimated_cost` matches the discounted rate.
   Both checked November 14, 2026. Other upstream providers remain unpriced.
-- DeepSeek V4.1 Flash (API model `deepseek-flash`), verified against the official
-  pricing page on September 10, 2026. Legacy `deepseek-v4-flash` and
-  `deepseek-v4-flash-vision-exp` route to `DeepSeek-V4.1-Flash` at the same rates.
+- DeepSeek V4.1 Flash (API model `deepseek-flash`), verified against
+  [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing) on
+  December 16, 2026. Legacy `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp`
+  route to `DeepSeek-V4.1-Flash-1214` at the same rates.
   Peak USD per million tokens: `$0.30` input, `$0.006` cached input, `$1.20`
   output; off-peak: `$0.15`, `$0.003`, `$0.60`. Peak windows are Monday–Friday
   `01:00–04:00` and `06:00–10:00` UTC (start inclusive, end exclusive);
-  weekends are off-peak.
+  weekends are off-peak. The catalog does not model Chinese public holidays.
+- Hugging Face `deepseek-ai/DeepSeek-V4.1-Flash-1214`, checked against the
+  [HF router](https://router.huggingface.co/v1/models) on December 16, 2026:
+  Fireworks (`fireworks-ai`) costs `$0.075` input, `$0.0015` cached input and
+  `$0.30` output per million tokens. CoreWeave (`coreweave`) costs `$0.15`,
+  `$0.003` and `$0.60` respectively. The older `-1017:fireworks-ai` route
+  also costs `$0.15`, `$0.003` and `$0.60`.
 - Hugging Face `deepseek-ai/DeepSeek-V4.1-Flash:novita`: `$0.30` input,
   `$0.006` cached input, and `$1.20` output per million tokens (confirmed by the
   user on October 11, 2026; matches the HF router's listed Novita input/output
@@ -279,7 +286,7 @@ The bundled catalog currently includes:
 - Hugging Face `deepseek-ai/DeepSeek-V4.1-Flash-1017:novita`: the same `$0.30`
   input, `$0.006` cached input and `$1.20` output (user-confirmed on November 4, 2026:
   Novita bills -1017 at DeepSeek's peak tariff). Only `provider=hf` with
-  `upstream_provider=novita`; other -1017 upstreams remain unpriced.
+  `upstream_provider=novita`.
 - Since November 15, 2026 the Hugging Face router serves these Novita routes
   through OpenRouter, which bills Novita's discounted rates, and the two rules
   above now carry them: `DeepSeek-V4.1-Flash-1017:novita` at `$0.165` input,

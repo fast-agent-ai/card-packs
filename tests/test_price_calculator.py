@@ -648,6 +648,29 @@ class PriceCalculatorTests(unittest.TestCase):
                         self.assertEqual(0, price.unpriced_calls)
                         self.assertAlmostEqual(expected, price.usd)
 
+    def test_hf_deepseek_flash_pricing_depends_on_checkpoint_and_upstream(self):
+        for checkpoint, upstream, expected in (
+            ("1214", "fireworks-ai", 0.0756),
+            ("1214", "coreweave", 0.1512),
+            ("1017", "fireworks-ai", 0.1512),
+            ("1214", None, None),
+        ):
+            with self.subTest(checkpoint=checkpoint, upstream=upstream):
+                turn = _turn(
+                    f"deepseek-ai/DeepSeek-V4.1-Flash-{checkpoint}",
+                    provider="hf",
+                    upstream_provider=upstream,
+                    prompt=1_000_000,
+                    cached=400_000,
+                    output=100_000,
+                )
+                price = self.plugin.calculate_price((turn,))
+                if expected is None:
+                    self.assertEqual(1, price.unpriced_calls)
+                else:
+                    self.assertEqual(0, price.unpriced_calls)
+                    self.assertAlmostEqual(expected, price.usd)
+
     def test_hf_novita_deepseek_1017_uses_openrouter_routed_rates(self):
         for model in (
             "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -1254,6 +1277,7 @@ class PriceCalculatorTests(unittest.TestCase):
 
     def test_gpt_63_astra_costs_match_62_on_shared_tiers(self):
         for provider, tiers in (
+            ("copilot", ("standard",)),
             ("responses", ("standard", "fast", "batch")),
             ("openai", ("standard", "priority", "batch")),
             ("codexresponses", ("standard", "fast")),
@@ -1268,7 +1292,7 @@ class PriceCalculatorTests(unittest.TestCase):
                         self.assertEqual(0, new.unpriced_calls)
                         self.assertGreater(old.usd, 0)
                         self.assertAlmostEqual(old.usd, new.usd)
-        for provider, tier in (("responses", "ultrafast"), ("responses", "flex"), ("copilot", "standard")):
+        for provider, tier in (("responses", "ultrafast"), ("responses", "flex"), ("copilot", "fast")):
             turn = _turn("gpt-6.3-astra", provider=provider, service_tier=tier,
                          prompt=1_000, output=100)
             self.assertEqual(1, self.plugin.calculate_price((turn,)).unpriced_calls)
