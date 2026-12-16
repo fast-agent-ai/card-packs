@@ -91,7 +91,7 @@ def test_slash_command_and_completion():
         ctx = SimpleNamespace(arguments="herdr-plugin", is_tui=False)
         assert asyncio.run(finder.sessions_command(ctx)).message == "Installed test mod"
         ctx.arguments = "herdr-plugin --bogus"
-        assert asyncio.run(finder.sessions_command(ctx)).message == "Usage: /sessions herdr-plugin"
+        assert asyncio.run(finder.sessions_command(ctx)).message == "Usage: /session herdr-plugin"
         install.assert_called_once_with(PLUGIN)
     ctx = SimpleNamespace(completed_tokens=(), current_token="herdr")
     assert [item.value for item in asyncio.run(finder.complete_sessions(ctx))] == ["herdr-plugin"]

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 PLUGIN_NAME = "session-finder"
-PLUGIN_VERSION = "0.4.2"
+PLUGIN_VERSION = "0.5.0"
 SCHEMA_VERSION = 2
 DEFAULT_MACHINE = "local"
 
@@ -305,7 +305,7 @@ class SweepStats:
 
 @dataclass(frozen=True, slots=True)
 class StoreStatus:
-    """High-level index diagnostics for ``/sessions status``."""
+    """High-level index diagnostics for ``/session status``."""
 
     db_path: str
     db_size_bytes: int

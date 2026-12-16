@@ -56,7 +56,7 @@ def install(plugin_dir: Path) -> str:
     if not herdr:
         return (
             "Herdr App is not on PATH on this machine. "
-            "Run /sessions herdr-plugin on the machine that runs the Herdr window."
+            "Run /session herdr-plugin on the machine that runs the Herdr window."
         )
 
     try:

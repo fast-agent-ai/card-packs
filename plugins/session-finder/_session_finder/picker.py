@@ -95,6 +95,8 @@ def _build_style() -> Any:
 def _same_path(a: str | None, b: str | None) -> bool:
     if not a or not b:
         return False
+    if a == b:
+        return True
     try:
         return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
     except OSError:
@@ -1097,7 +1099,7 @@ class _SessionBrowser:
 
         hits = self.state.visible_hits
         if not hits:
-            return [("class:muted", "  No sessions match. Try clearing filters or `/sessions sweep`.")]
+            return [("class:muted", "  No sessions match. Try clearing filters or `/session sweep`.")]
 
         rows = self.state.display_rows(now_ms=now_ms)
         use_age = self.state.has_text_query
