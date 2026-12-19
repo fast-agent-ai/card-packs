@@ -88,6 +88,13 @@ The bundled catalog currently includes:
   Face's router model listing. Applied to `tencent-eval` (as API-equivalent
   estimates), `hf` (`upstream_provider=tencent`), and `openrouter` fallback
   pricing.
+- Gemini Helium (`gemini-helium`): paid list rates per million tokens, checked
+  December 19, 2026 against [Google](https://aistudio.google.com/docs/pricing#gemini-helium)
+  and [GitHub Copilot](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing).
+  Standard input / cached input / output (including thinking) is `$1.50 / $0.075 / $7.50`
+  on both providers. Google Batch and Flex are `$0.75 / $0.0375 / $3.75`;
+  Priority is `$2.70 / $0.135 / $13.50`.
+
 - Gemini 4 Neon: paid list rates per million tokens, checked November 18, 2026
   against [Google](https://aistudio.google.com/docs/pricing) and
   [GitHub Copilot](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing).

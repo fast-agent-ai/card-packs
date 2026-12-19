@@ -375,6 +375,30 @@ class PriceCalculatorTests(unittest.TestCase):
                 self.assertEqual(0, copilot.unpriced_calls)
                 self.assertEqual(reference.usd, copilot.usd)
 
+    def test_gemini_helium_prices_cached_input_and_limits_discounted_tiers(self):
+        # 100k uncached, 20k cached and 10k output tokens.
+        for provider, tier, expected in (
+            ("google", "standard", 0.2265),
+            ("copilot", "default", 0.2265),
+            ("google", "batch", 0.11325),
+            ("google", "flex", 0.11325),
+            ("google", "priority", 0.4077),
+            ("google", "contributor", None),
+            ("copilot", "flex", None),
+            ("copilot", "priority", None),
+        ):
+            with self.subTest(provider=provider, tier=tier):
+                turn = _turn(
+                    "gemini-helium", prompt=120_000, cached=20_000, output=10_000,
+                    provider=provider, tier=tier,
+                )
+                price = self.plugin.calculate_price((turn,))
+                if expected is None:
+                    self.assertEqual(1, price.unpriced_calls)
+                else:
+                    self.assertEqual(0, price.unpriced_calls)
+                    self.assertAlmostEqual(expected, price.usd)
+
     def test_gemini4_rates_respect_route_tier_and_promotion_end(self):
         boundary = datetime(2026, 12, 1, tzinfo=UTC).timestamp()
         # One million each of uncached, cached and output tokens.
