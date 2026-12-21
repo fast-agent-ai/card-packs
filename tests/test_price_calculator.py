@@ -340,8 +340,10 @@ class PriceCalculatorTests(unittest.TestCase):
             ("gpt-5.6-luna", "gpt-5.6-luna", "openai"),
             ("claude-opus-5", "claude-opus-5", "anthropic"),
             ("claude-opus-5.5", "claude-opus-5-5", "anthropic"),
+            ("claude-opus-5.6", "claude-opus-5-6", "anthropic"),
             ("claude-sonnet-5", "claude-sonnet-5", "anthropic"),
             ("claude-sonnet-5.5", "claude-sonnet-5-5", "anthropic"),
+            ("claude-sonnet-5.6", "claude-sonnet-5-6", "anthropic"),
             ("claude-fable-5", "claude-fable-5", "anthropic"),
             ("claude-fable-5.1", "claude-fable-5-1", "anthropic"),
             ("claude-fable-5.2", "claude-fable-5-2", "anthropic"),
@@ -1735,8 +1737,11 @@ class PriceCalculatorTests(unittest.TestCase):
                 self.assertEqual(0, price.unpriced_calls)
                 self.assertAlmostEqual(5 + 0.05 + 1.25 + 4 + 5, price.usd)
 
-    def test_opus_55_pricing_preserves_cache_ttls_and_batch_discount(self):
+    def test_opus_pricing_preserves_cache_ttls_and_batch_discount(self):
         for model, provider, tier, expected in (
+            ("claude-opus-5-6", "anthropic", "standard", 6.14),
+            ("anthropic.claude-opus-5-6", "anthropic", "priority", 6.14),
+            ("claude-opus-5-6", "anthropic", "batch", 3.07),
             ("claude-opus-5-5", "anthropic", "standard", 6.14),
             ("anthropic.claude-opus-5-5", "anthropic", "priority", 6.14),
             ("claude-opus-5.5", "copilot", "standard", 6.14),
@@ -1840,8 +1845,11 @@ class PriceCalculatorTests(unittest.TestCase):
         )
         self.assertEqual(1, priority.unpriced_calls)
 
-    def test_sonnet_55_pricing_preserves_cache_ttls_and_batch_discount(self):
+    def test_sonnet_pricing_preserves_cache_ttls_and_batch_discount(self):
         for model, provider, tier, expected in (
+            ("claude-sonnet-5-6", "anthropic", "standard", 3.07),
+            ("anthropic.claude-sonnet-5-6", "anthropic", "priority", 3.07),
+            ("claude-sonnet-5-6", "anthropic", "batch", 1.535),
             ("claude-sonnet-5-5", "anthropic", "standard", 3.07),
             ("anthropic.claude-sonnet-5-5", "anthropic", "priority", 3.07),
             ("claude-sonnet-5.5", "copilot", "standard", 3.07),

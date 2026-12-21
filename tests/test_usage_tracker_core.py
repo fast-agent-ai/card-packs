@@ -167,6 +167,19 @@ class PricingCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Ambiguous pricing rules"):
             pricing.parse_catalog(_catalog_payload(rules=[*rules, duplicate]))
 
+    def test_claude_56_batch_discounts_cached_input_live_and_stored(self):
+        catalog = pricing.load_catalog()
+        for model, expected in (("claude-opus-5-6", 0.302), ("claude-sonnet-5-6", 0.151)):
+            with self.subTest(model=model):
+                attempt = _attempt(
+                    model, service_tier="batch", prompt=120_000, uncached=100_000,
+                    cache_read=20_000, output=10_000,
+                )
+                self.assertAlmostEqual(pricing.call_cost(attempt, catalog=catalog), expected)
+                self.assertAlmostEqual(
+                    pricing.price_stored_call(**_stored_fields(attempt), catalog=catalog), expected
+                )
+
     def test_anthropic_one_hour_cache_writes_price_live_and_stored(self):
         catalog = _test_catalog()
         attempt = _attempt(

@@ -180,16 +180,20 @@ The bundled catalog currently includes:
   Copilot `/models` `billing.token_prices` agrees). Caching is implicit by default,
   so `input_tokens_details.cache_write_tokens` is billed without any opt-in. Models
   before GPT-5.6 have no write charge.
-- First-party Anthropic Claude Fable/Mythos 5.2, 5.1 and 5, Opus 5.5, 5 and 4.x,
-  Sonnet 5.5, 5 and 4.x, and Haiku 5.5 and 4.5. The catalog includes Standard/Priority
+- First-party Anthropic Claude Fable/Mythos 5.2, 5.1 and 5, Opus 5.6, 5.5, 5 and 4.x,
+  Sonnet 5.6, 5.5, 5 and 4.x, and Haiku 5.5 and 4.5. The catalog includes Standard/Priority
   token rates, 5-minute and 1-hour cache writes, cache reads, and Fast mode for
   Fable/Mythos 5.2, Opus 5 and Opus 4.8.
+  [Claude 5.6 pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+  per million tokens (input / cache read / 5-minute write / 1-hour write / output)
+  is `$4 / $0.20 / $5 / $8 / $20` for Opus and `$2 / $0.10 / $2.50 / $4 / $10`
+  for Sonnet. Anthropic Batch discounts all five rates by 50% on these models.
 - GitHub Copilot (`provider=copilot`) calls are priced at the list rates of the
   associated upstream model, covering Copilot's GPT-6 Astra, Sol, and Luna, GPT-6.1 Sol and Terra, GPT-5.6 Sol, Terra,
-  and Luna, and Claude Opus 5.5, Opus 5, Sonnet 5.5, Sonnet 5, Fable 5, Fable 5.1, Fable 5.2, Haiku 5.5, and Haiku 4.5
+  and Luna, and Claude Opus 5.6, Opus 5.5, Opus 5, Sonnet 5.6, Sonnet 5.5, Sonnet 5, Fable 5, Fable 5.1, Fable 5.2, Haiku 5.5, and Haiku 4.5
   routes. The gateway does not expose service tiers, so Standard rates apply.
   These are API-equivalent estimates, not Copilot subscription or premium-request
-  charges. The pre-5.5 Claude route rates (Opus 5.5 and Sonnet 5.5 use published list rates) were verified on September 20, 2026 against the
+  charges. The pre-5.5 Claude route rates (5.5 and 5.6 use published list rates) were verified on September 20, 2026 against the
   `copilot_usage.token_details` rates the gateway reports on its Anthropic-wire
   responses; the gateway reports no cost metadata for its GPT (Responses-wire)
   routes, which use published OpenAI list rates.

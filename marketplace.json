@@ -88,9 +88,9 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/price-calculator",
-      "version": "0.3.40",
+      "version": "0.3.41",
       "requires_fast_agent": ">=0.10.2",
-      "path_oid": "403b651419d7c0cac52182328f030edfe1ad96e4"
+      "path_oid": "b80c66540c05f0645037fc6023393cd52933926f"
     },
     {
       "name": "llm-perf",
@@ -108,9 +108,9 @@
       "repo_url": "https://github.com/fast-agent-ai/card-packs",
       "repo_ref": "main",
       "repo_path": "plugins/usage-tracker",
-      "version": "0.2.14",
+      "version": "0.2.15",
       "requires_fast_agent": ">=0.10.43",
-      "path_oid": "0a29f97feb4765053ccc7d3e4166ee4eb6c6d803"
+      "path_oid": "461a4cf2365167a6c09cf10b68e388a0db8436da"
     },
     {
       "name": "mermaid-render",
