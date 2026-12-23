@@ -69,7 +69,45 @@ different tariff through different upstream inference providers, and for
 DeepSeek's peak/off-peak schedule. Provider-specific rules take precedence over
 provider-neutral fallbacks.
 
-The bundled catalog currently includes:
+### Hugging Face router rates — December 23, 2026
+
+Catalog `2026-12-23.1` uses the [HF router listing](https://router.huggingface.co/v1/models)
+for the current fast-agent routes. Rates below are USD per million tokens.
+The calculator prefers reported cost. Otherwise it requires an identified
+upstream, even for auto-routed Kimi K2.5 and GPT-OSS 20B. Where HF lists no
+separate cache-read price, the estimate uses the input rate.
+
+| Model | Upstream | Input | Cache read | Output |
+| --- | --- | ---: | ---: | ---: |
+| Kimi K3.1 Pro | Fireworks | 1.00 | 0.10 | 5.00 |
+| Kimi K3 | Fireworks | 1.50 | 0.15 | 7.50 |
+| Kimi K2.6 | DeepInfra | 0.75 | 0.15 | 3.50 |
+| Kimi K2.5 | Azure | 0.60 | 0.10 | 3.00 |
+| Kimi K2.5 | Amazon Bedrock | 0.60 | 0.60 | 3.00 |
+| GLM 5.3 | DeepInfra | 0.5625 | 0.125 | 2.50 |
+| GLM 5.3 Flash | DeepInfra | 0.15 | 0.03 | 0.50 |
+| GLM 5.2 | DeepInfra | 0.5625 | 0.105 | 1.80 |
+| GLM 5 | Amazon Bedrock | 1.00 | 1.00 | 3.20 |
+| Muse Glimmer 30B | DeepInfra | 0.30 | 0.04 | 1.20 |
+| Beam 1.0 | Reflection | 0.125 | 0.015 | 0.40 |
+| Inkling 2 Small | DeepInfra | 0.30 | 0.03 | 1.00 |
+| Hy4 | DeepInfra | 0.834 | 0.042 | 2.501 |
+| Hy4 Flash | DeepInfra | 0.07 | 0.003 | 0.281 |
+| Hy4 Flash | Fireworks | 0.035 | 0.0015 | 0.1405 |
+| MiniMax M2.5 | DigitalOcean | 0.30 | 0.06 | 1.20 |
+| DeepSeek V4.1 Flash (original and 1017) | Fireworks | 0.15 | 0.003 | 0.60 |
+| DeepSeek V4.1 Flash 1214 | Fireworks | 0.075 | 0.0015 | 0.30 |
+| DeepSeek V4.1 Flash 1214 | CoreWeave | 0.15 | 0.003 | 0.60 |
+| Qwen 3.8 2.4T | Fireworks | 2.00 | 0.25 | 6.00 |
+| Qwen 3.8 27B | DeepInfra | 0.15 | 0.0375 | 1.875 |
+| Qwen 3.5 397B | DeepInfra | 0.45 | 0.22 | 3.00 |
+| Qwen 3.6 35B | DeepInfra | 0.10 | 0.10 | 0.95 |
+
+Earlier HF routes remain in the catalog for historical usage, not as a claim
+of availability. For reproducible past estimates use the original catalog
+snapshot; these router rates are not time-windowed.
+
+### Other rates and historical sources
 
 - Tencent Hy4 (`tencent/Hy4`, `tencent/hy4`, `tencent/hy4-20261104`): through
   Hugging Face (`provider=hf`) and `openrouter` fallback pricing, checked
@@ -205,11 +243,7 @@ The bundled catalog currently includes:
   HTML](https://platform.kimi.ai/docs/pricing/chat) (embedded `DocTable` data;
   the Markdown export omits its rows) and [Together's pricing
   table](https://www.together.ai/pricing). The [Moonshot quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md)
-  confirms the direct model ID. The [HF model API](https://huggingface.co/api/models/moonshotai/Kimi-K3.1-Pro?expand=inferenceProviderMapping)
-  confirms the live upstream key is `together`, not `togetherai`;
-  [HF passes through provider rates without markup](https://huggingface.co/docs/inference-providers/pricing).
-  HF's router model list did not yet include Pro when checked, so it could not
-  independently corroborate these rates.
+  confirms the direct model ID. The current HF Fireworks tariff is listed above.
   Moonshot publishes `$2.00` 5-minute and `$4.00` 1-hour cache writes. The
   calculator uses the 1-hour rate only when usage contains a complete
   `cache_creation` TTL breakdown; otherwise it uses the default 5-minute rate.
@@ -224,8 +258,7 @@ The bundled catalog currently includes:
   input-rate fallback, not Moonshot's TTL pricing. Together caching is automatic,
   typically lasts about an hour on a best-effort basis (earlier eviction is
   possible), and has no configurable expiry or TTL tiers. Highspeed and
-  batch tariffs are not added here; other or unresolved HF upstreams remain
-  unpriced. Existing K3 rates are unchanged.
+  batch tariffs are not added here.
 - Z.ai GLM-5.3, GLM-5.2, and GLM-5.3-Flash. Flash uses its 50%-discounted
   tariff until September 9, 2026 at 16:00 UTC, then switches to list pricing.
   Published cached-input storage is currently free; new input processing still
@@ -246,8 +279,7 @@ The bundled catalog currently includes:
   equivalently). HF's router model list independently confirms Novita's input
   and output rates; it does not expose every provider or cached-input tariff.
 - Hugging Face GLM-5.2 through `zai-org` and `novita` at the same `$1.40`,
-  `$0.26`, and `$4.40` tariff, and through `deepinfra` at `$0.75` input, `$0.14`
-  cached input, and `$2.40` output.
+  `$0.26`, and `$4.40` tariff. For DeepInfra see the current table above.
 - Hugging Face Kimi K3 through `together` and `baseten` at `$3.00` input, `$0.30`
   cached input, and `$15.00` output, and through `deepinfra` at `$2.85`, `$0.285`,
   and `$14.25`. No upstream publishes a cache-write tariff, so writes use the
@@ -258,22 +290,15 @@ The bundled catalog currently includes:
   [Baseten's Kimi K3 page](https://www.baseten.co/library/kimi-k3/), and
   DeepInfra's [OpenAI-compatible model list](https://api.deepinfra.com/v1/openai/models)
   (`metadata.pricing`); input and output agree with HF's router model list.
-- HF calls without a known upstream (including `auto`/`fastest`) remain
-  unpriced, as do GLM-5.3 via nscale, baseten, or deepinfra, GLM-5.2 via
-  baseten or scaleway, and Kimi K3 via featherless-ai.
 - Muse Glimmer 30B through Hugging Face and Together (`$0.35` input, `$0.04`
   cached input, `$1.50` output).
 - Reflection Beam 1.0 (`reflection/Beam-1.0-501B-A23B`) through Hugging Face,
   which serves it via OpenRouter: Nebius upstream `$0.25` input, `$0.05` cached
   input, `$1.00` output; Together upstream `$0.40`, `$0.04`, `$1.20`. From
-  OpenRouter's endpoint listing, checked November 16, 2026. Other upstreams
-  remain unpriced.
-- Inkling 2 Small through Hugging Face and Together (`$0.30` input, `$0.03`
-  cached input, `$1.00` output), from Together's model listing, and through
-  DeepInfra (`$0.285` input, `$0.028` cached input, `$0.95` output), the price
-  shown on DeepInfra's model page after its 5% discount (list `$0.30`/`$0.03`/
-  `$1.00`); the router's `usage.estimated_cost` matches the discounted rate.
-  Both checked November 14, 2026. Other upstream providers remain unpriced.
+  OpenRouter's endpoint listing, checked November 16, 2026.
+- Inkling 2 Small's previous DeepInfra rates (`$0.285` input, `$0.028`
+  cached input, `$0.95` output) reflected a November discount. The HF
+  router now lists the same rates as the historical Together route.
 - DeepSeek V4.1 Flash (API model `deepseek-flash`), verified against
   [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing) on
   December 16, 2026. Legacy `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp`

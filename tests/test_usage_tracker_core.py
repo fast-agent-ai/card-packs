@@ -77,6 +77,7 @@ def _attempt(
     *,
     timestamp=None,
     provider="anthropic",
+    upstream_provider=None,
     prompt=1_000,
     output=100,
     cache_read=0,
@@ -92,6 +93,7 @@ def _attempt(
 ):
     return pricing.UsageAttempt(
         provider=provider,
+        upstream_provider=upstream_provider,
         usage_schema="anthropic" if provider == "anthropic" else "openai-responses",
         model=model,
         prompt=pricing.PromptUsage(
@@ -179,6 +181,22 @@ class PricingCatalogTests(unittest.TestCase):
                 self.assertAlmostEqual(
                     pricing.price_stored_call(**_stored_fields(attempt), catalog=catalog), expected
                 )
+
+    def test_hf_cache_discount_depends_on_upstream_live_and_stored(self):
+        catalog = pricing.load_catalog()
+        for upstream, expected in (("azure", 0.70), ("amazon-bedrock", 0.90), (None, None)):
+            with self.subTest(upstream=upstream):
+                attempt = _attempt(
+                    "moonshotai/Kimi-K2.5", provider="hf", upstream_provider=upstream,
+                    prompt=1_000_000, cache_read=400_000, output=100_000,
+                )
+                live = pricing.call_cost(attempt, catalog=catalog)
+                stored = pricing.price_stored_call(**_stored_fields(attempt), catalog=catalog)
+                self.assertEqual(live, stored)
+                if expected is None:
+                    self.assertIsNone(live)
+                else:
+                    self.assertAlmostEqual(live, expected)
 
     def test_anthropic_one_hour_cache_writes_price_live_and_stored(self):
         catalog = _test_catalog()

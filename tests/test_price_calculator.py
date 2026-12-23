@@ -510,7 +510,12 @@ class PriceCalculatorTests(unittest.TestCase):
             *((m, u, 0.626) for m in flash for u in ("zai-org", "together", "novita")),
             ("zai-org/GLM-5.2", "zai-org", 5.572),
             ("zai-org/GLM-5.2:novita", "novita", 5.572),
-            ("zai-org/GLM-5.2", "deepinfra", 3.028),
+            ("zai-org/GLM-5.2", "deepinfra", 2.271),
+            ("zai-org/GLM-5.3", "deepinfra", 2.975),
+            ("zai-org/GLM-5.3-Flash", "deepinfra", 0.626),
+            ("moonshotai/Kimi-K3.1-Pro", "fireworks-ai", 5.82),
+            ("moonshotai/Kimi-K3", "fireworks-ai", 8.73),
+            ("deepseek-ai/DeepSeek-V4.1-Flash", "fireworks-ai", 0.7206),
             ("moonshotai/Kimi-K3", "together", 17.46),
             ("moonshotai/Kimi-K3:baseten", "baseten", 17.46),
             ("moonshotai/Kimi-K3", "deepinfra", 16.587),
@@ -589,7 +594,7 @@ class PriceCalculatorTests(unittest.TestCase):
             ("zai-org/GLM-5.3", "hf", None),
             ("zai-org/GLM-5.3", "hf", "nscale"),
             ("zai-org/GLM-5.3", "hf", "baseten"),
-            ("zai-org/GLM-5.3", "hf", "deepinfra"),
+            ("zai-org/GLM-5.3", "hf", "auto"),
             ("zai-org/GLM-5.3", "zai", "together"),
             ("glm-5.3", "hf", "zai-org"),
             ("zai-org/GLM-5.3-Flash-BF16", "hf", "zai-org"),
@@ -737,7 +742,7 @@ class PriceCalculatorTests(unittest.TestCase):
         for model, provider, upstream in (
             ("deepseek-ai/DeepSeek-V4.1-Flash:novita", "hf", None),
             ("deepseek-ai/DeepSeek-V4.1-Flash", "hf", "together"),
-            ("deepseek-ai/DeepSeek-V4.1-Flash", "hf", "fireworks-ai"),
+            ("deepseek-ai/DeepSeek-V4.1-Flash", "hf", "coreweave"),
             ("deepseek-ai/DeepSeek-V4.1-Flash", "deepseek", "novita"),
             ("deepseek-ai/DeepSeek-V4.1-Flash", "openai", "novita"),
             ("deepseek-ai/DeepSeek-V4.1-Flash", "novita", "novita"),
@@ -2064,7 +2069,7 @@ class PriceCalculatorTests(unittest.TestCase):
                 )
                 self.assertAlmostEqual(0.6, price.usd)
 
-        for upstream_provider in ("fireworks-ai", "featherless-ai"):
+        for upstream_provider in ("auto", "featherless-ai"):
             with self.subTest(upstream_provider=upstream_provider):
                 price = self.plugin.calculate_price(
                     (
@@ -2235,7 +2240,7 @@ class PriceCalculatorTests(unittest.TestCase):
                 )
             )
 
-        for upstream, expected in (("nebius", 1.21), ("together", 1.528)):
+        for upstream, expected in (("nebius", 1.21), ("together", 1.528), ("reflection", 0.503)):
             with self.subTest(upstream=upstream):
                 result = price(upstream)
                 self.assertEqual(0, result.unpriced_calls)
@@ -2262,7 +2267,7 @@ class PriceCalculatorTests(unittest.TestCase):
         self.assertAlmostEqual(1.246, inkling.usd)
         deepinfra = price("thinkingmachines/Inkling-2-Small:deepinfra", "deepinfra")
         self.assertEqual(0, deepinfra.unpriced_calls)
-        self.assertAlmostEqual(1.1836, deepinfra.usd)
+        self.assertAlmostEqual(1.246, deepinfra.usd)
         self.assertEqual(
             1, price("thinkingmachines/Inkling-2-Small:fireworks-ai", "fireworks-ai").unpriced_calls
         )
@@ -3150,6 +3155,8 @@ class PriceCalculatorTests(unittest.TestCase):
             ("openrouter", "tencent/hy4-flash", None, expected),
             ("openrouter", "tencent/hy4-flash-20261116", None, expected),
             ("hf", "tencent/Hy4-flash", "tencent", expected),
+            ("hf", "tencent/Hy4-flash", "fireworks-ai", expected),
+            ("hf", "tencent/Hy4-flash", "deepinfra", 0.354),
             ("hf", "tencent/Hy4-flash:tencent", "tencent", expected),
             ("hf", "tencent/Hy4-flash", None, None),
             ("hf", "tencent/Hy4-flash:together", "together", None),
@@ -3182,7 +3189,7 @@ class PriceCalculatorTests(unittest.TestCase):
             ("hf", "tencent/Hy4", "together", together_expected),
             ("hf", "tencent/Hy4:together", "together", together_expected),
             ("hf", "tencent/Hy4", None, None),
-            ("hf", "tencent/Hy4:deepinfra", "deepinfra", None),
+            ("hf", "tencent/Hy4:deepinfra", "deepinfra", 3.377),
             ("openrouter", "tencent/hy4", None, tencent_expected),
             ("openrouter", "tencent/hy4-20261104", None, tencent_expected),
             ("openai", "tencent/Hy4", None, None),
