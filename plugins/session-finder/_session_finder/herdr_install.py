@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -14,19 +15,71 @@ _MOD_NAME = "session-finder"
 _FILES = ("logic.js", "machine_bridge.js", "settings.js", "mod.json", "main.js")
 
 
+def _is_wsl() -> bool:
+    if sys.platform != "linux":
+        return False
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+    try:
+        return "microsoft" in os.uname().release.lower()
+    except AttributeError:
+        return False
+
+
+def _herdr_app_binary() -> str | None:
+    return shutil.which("herdr-app") or (shutil.which("herdr-app.exe") if _is_wsl() else None)
+
+
+def _wsl_windows_app_home(herdr_exe: str | None) -> Path | None:
+    if not herdr_exe:
+        return None
+    parts = Path(herdr_exe).parts
+    # Typical per-user install: /mnt/<drive>/Users/<winuser>/AppData/.../herdr-app.exe
+    if len(parts) >= 5 and parts[0] == "/" and parts[1] == "mnt" and parts[3].lower() == "users":
+        candidate = Path(parts[0], parts[1], parts[2], parts[3], parts[4], ".config", "herdr-app")
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _is_wsl_windows_binary(herdr: str | None) -> bool:
+    return bool(herdr) and _is_wsl() and herdr.lower().endswith(".exe")
+
+
+def _check_path_for_binary(herdr: str, path: Path) -> str:
+    resolved = str(path.resolve())
+    if _is_wsl_windows_binary(herdr):
+        wslpath = shutil.which("wslpath")
+        if wslpath:
+            conv = subprocess.run(
+                [wslpath, "-w", resolved],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if conv.returncode == 0 and conv.stdout.strip():
+                return conv.stdout.strip()
+    return resolved
+
+
 def app_home() -> Path:
     if override := os.environ.get("HERDR_APP_HOME"):
         return Path(override).expanduser()
-    config = os.environ.get("XDG_CONFIG_HOME")
-    return (Path(config).expanduser() if config else Path.home() / ".config") / "herdr-app"
+    if config := os.environ.get("XDG_CONFIG_HOME"):
+        return Path(config).expanduser() / "herdr-app"
+    if _is_wsl() and shutil.which("herdr-app") is None:
+        if win_home := _wsl_windows_app_home(shutil.which("herdr-app.exe")):
+            return win_home
+    return Path.home() / ".config" / "herdr-app"
 
 
-def _expected_files(plugin_dir: Path) -> dict[str, bytes]:
+def _expected_files(plugin_dir: Path, *, force_bridge_path: bool = False) -> dict[str, bytes]:
     bundle = plugin_dir / "herdr-mod" / _MOD_NAME
     files = {name: (bundle / name).read_bytes() for name in _FILES}
     bridge = (plugin_dir / "finder_bridge.py").resolve(strict=True)
     default = Path.home() / ".fast-agent" / "plugins" / _MOD_NAME / "finder_bridge.py"
-    if bridge != default:
+    if force_bridge_path or bridge != default:
         files["settings.js"] = (
             "// Bridge from the fast-agent installation that installed this mod.\n"
             f"export const bridgePath = {json.dumps(str(bridge))};\n"
@@ -35,13 +88,15 @@ def _expected_files(plugin_dir: Path) -> dict[str, bytes]:
 
 
 def install(plugin_dir: Path) -> str:
+    herdr = _herdr_app_binary()
+    force_bridge = _is_wsl_windows_binary(herdr)
     target = app_home() / "mods" / _MOD_NAME
     launch_hint = "Open Session Finder from Herdr’s command palette."
     if target.exists() or target.is_symlink():
         try:
             unchanged = not target.is_symlink() and all(
                 not (target / name).is_symlink() and (target / name).read_bytes() == data
-                for name, data in _expected_files(plugin_dir).items()
+                for name, data in _expected_files(plugin_dir, force_bridge_path=force_bridge).items()
             )
         except OSError:
             unchanged = False
@@ -52,15 +107,14 @@ def install(plugin_dir: Path) -> str:
             "To install the bundled copy, back up and move the existing folder, then rerun this command."
         )
 
-    herdr = shutil.which("herdr-app")
     if not herdr:
         return (
             "Herdr App is not on PATH on this machine. "
-            "Run /sessions herdr-plugin on the machine that runs the Herdr window."
+            "Run /session herdr-plugin on the machine that runs the Herdr window."
         )
 
     try:
-        files = _expected_files(plugin_dir)
+        files = _expected_files(plugin_dir, force_bridge_path=force_bridge)
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".session-finder-", dir=target.parent) as tmp:
             # Use separate staging folders so generated editor files from `check` stay out of the install.
@@ -68,8 +122,9 @@ def install(plugin_dir: Path) -> str:
             check_dir.mkdir()
             for name, data in files.items():
                 (check_dir / name).write_bytes(data)
+            check_target = _check_path_for_binary(herdr, check_dir)
             result = subprocess.run(
-                [herdr, "check", str(check_dir.resolve())],
+                [herdr, "check", check_target],
                 capture_output=True, text=True, timeout=30, check=False,
             )
             if result.returncode != 0:

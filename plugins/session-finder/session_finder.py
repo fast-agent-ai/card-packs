@@ -1,7 +1,7 @@
 """Session Finder plugin for fast-agent.
 
 Cross-directory session discovery, full-text search, directory activity overview,
-grounded natural-language ``/sessions ask`` reranking, and smart resume/Herdr launch.
+grounded natural-language ``/session ask`` reranking, and smart resume/Herdr launch.
 """
 
 from __future__ import annotations
@@ -93,24 +93,32 @@ _SUBCOMMANDS = (
 )
 _DIR_WINDOWS = ("7d", "14d", "30d", "90d", "all")
 
-_SESSIONS_HELP = """Usage:
-  /sessions [query]                      Interactive session browser (or Markdown search)
-  /sessions all | here | live [query]    Open browser scoped to all, current home, or live panes
-  /sessions dirs [7d|30d|90d|all] [--browse] [--all] [--plain]
-                                         Directory activity overview with 14-day sparklines
-  /sessions ask <question> [--fast]      Natural-language grounded session search & explanation
-  /sessions show <id> [--plain]          Show detailed summary card for one session
-  /sessions open <id> [--pane|--copy|--here]
-                                         Smart-open, focus live Herdr pane, or copy resume command
-  /sessions sweep [paths...] [--all] [--dry-run] [--plain]
-                                         Discover & index .fast-agent homes under workspace roots
-  /sessions hide <dir> | unhide <dir>    Hide or restore a workspace from default search views
-  /sessions status [--plain]             Show local SQLite index diagnostics
-  /sessions herdr-plugin                Install the bundled Session Finder mod on this machine
+_SESSIONS_HELP = """Browse and search
+  /session [query]                      Search across workspaces
+  /session all | here | live [query]    Start in a specific view
+  /session -- <query>                   Search for a command word, e.g. /session -- list
+  /session dirs [7d|30d|90d|all]        Directory activity; add --browse to explore
+  /session ask <question> [--fast]      Rank matches with the model or --fast for local only
+  /session show <id> [--plain]          Inspect a session
+  /session open <id>                    Resume or focus; options: --pane, --copy, --here
 
-Search syntax:
-  @<dir> or dir:<dir>   Filter by workspace/repo     model:<name>   Filter by model
-  since:7d / yesterday  Time window                  is:pinned / is:live / is:fork / is:workers"""
+Manage sessions
+  /session list                         Print recent sessions
+  /session new [title] | fork [title]   Create or fork a session
+  /session resume [id|number]           Resume a session
+  /session title <text> | pin <title> | unpin
+  /session delete <id|number|all>       Delete sessions
+  /session export --help                Show trace export options
+
+Workspaces and index
+  /session sweep [paths...] [--all] [--dry-run] [--plain]
+  /session hide <dir> | unhide <dir>    Hide or restore a workspace
+  /session status [--plain]             Show index diagnostics
+  /session herdr-plugin                 Install the Herdr App picker
+
+Search filters
+  @<dir>  dir:<dir>  model:<name>  since:7d  yesterday
+  is:pinned  is:live  is:fork  is:workers"""
 
 
 def _action_result(**kwargs: Any) -> Any:
@@ -199,7 +207,7 @@ def _resolve_session_context(ctx: Any) -> tuple[str | None, str | None, str | No
         current_session = getattr(manager, "current_session", None)
         if current_session is not None:
             info = getattr(current_session, "info", None)
-            name = getattr(info, "name", None)
+            name = getattr(current_session, "session_id", None) or getattr(info, "name", None)
             if isinstance(name, str) and name:
                 current_session_id = name
 
@@ -267,22 +275,17 @@ def _rich_status_ctx(message: str, *, enabled: bool) -> Any:
         return nullcontext()
 
 
-async def _ensure_bootstrapped(
+def _ensure_bootstrapped(
     store: Any,
     *,
     config: Mapping[str, object],
     current_home: str | None,
     current_cwd: str | None,
-    allow_auto_sweep: bool,
     is_tui: bool,
+    cancel_event: threading.Event | None = None,
 ) -> None:
-    await asyncio.to_thread(
-        _fast_bootstrap_homes,
-        store,
-        current_home=current_home,
-        current_cwd=current_cwd,
-    )
-    if not allow_auto_sweep:
+    _fast_bootstrap_homes(store, current_home=current_home, current_cwd=current_cwd)
+    if cancel_event and cancel_event.is_set():
         return
     status = store.status()
     if status.last_sweep_ms is not None:
@@ -296,12 +299,12 @@ async def _ensure_bootstrapped(
     excludes = tuple(str(g) for g in exclude_globs) if isinstance(exclude_globs, (list, tuple)) else ()
 
     with _rich_status_ctx("Session Finder: indexing workspaces on first run…", enabled=is_tui):
-        await asyncio.to_thread(
-            scanner.sweep_roots,
+        scanner.sweep_roots(
             store,
             roots,
             max_depth=depth_val,
             exclude_globs=excludes,
+            cancel_event=cancel_event,
         )
 
 
@@ -419,6 +422,7 @@ def _build_query_loader(
 
 async def _run_interactive_browser(
     store: Any,
+    ctx: PluginCommandActionContext,
     *,
     initial_scope: str,
     initial_query: str,
@@ -433,32 +437,7 @@ async def _run_interactive_browser(
     initial_include_workers: bool = False,
     active_session_manager: Any = None,
 ) -> Any:
-    live_snapshot = await asyncio.to_thread(launch.fetch_live_terminal_snapshot)
-    live_map: dict[str, Any] = {}
-
-    initial_parsed = query.parse_query(initial_query)
-    init_overrides: dict[str, Any] = {}
-    if initial_scope == "here" and current_home:
-        init_overrides["home_filter"] = current_home
-    if initial_scope == "live":
-        init_overrides["live_only"] = True
-    if init_overrides:
-        initial_parsed = replace(initial_parsed, **init_overrides)
-
-    initial_hits = _search_with_live(
-        store,
-        initial_parsed,
-        current_home=current_home,
-        current_cwd=current_cwd,
-        live_snapshot=live_snapshot,
-        live_map=live_map,
-        limit=200,
-    )
-    initial_dirs = store.directory_summaries(
-        since_ms=dirs_since_ms,
-        include_hidden=initial_show_hidden_dirs,
-        include_all_kinds=initial_include_workers,
-    )
+    run_sheet = getattr(ctx, "run_sheet", None)
 
     enter_cfg = config.get("enter_mode", "auto")
     enter_mode = (
@@ -468,12 +447,9 @@ async def _run_interactive_browser(
     launch_prefix = prefix_cfg if isinstance(prefix_cfg, str) and prefix_cfg.strip() else "fast-agent go"
 
     state = picker.SessionBrowserState(
-        hits=initial_hits,
-        dirs=initial_dirs,
         scope=initial_scope,
         query=initial_query,
         include_workers=initial_include_workers,
-        parsed=initial_parsed,
         show_hidden_dirs=initial_show_hidden_dirs,
         dirs_since_ms=dirs_since_ms,
         dirs_window_label=dirs_window_label,
@@ -486,35 +462,37 @@ async def _run_interactive_browser(
         launch_prefix=launch_prefix,
     )
 
-    loader = _build_query_loader(
-        store,
-        live_snapshot=live_snapshot,
-        live_map=live_map,
-        current_home=current_home,
-        current_cwd=current_cwd,
-    )
+    def _write_store() -> Any:
+        # Live writes run in a worker which may outlive a cancelled sheet.
+        return store_mod.FinderStore(db_path) if run_sheet else nullcontext(store)
 
     def _toggle_hide_dir(d: Any) -> bool:
-        matched = store.set_home_hidden(d.home_dir or d.directory, not d.hidden)
-        return bool(matched)
+        with _write_store() as writer:
+            return bool(writer.set_home_hidden(d.home_dir or d.directory, not d.hidden))
 
     def _toggle_pin(card: Any, new_pinned: bool) -> tuple[bool, str]:
-        return launch.toggle_session_pin(
-            card,
-            new_pinned=new_pinned,
-            store=store,
-            active_session_manager=active_session_manager,
-        )
+        with _write_store() as writer:
+            return launch.toggle_session_pin(
+                card,
+                new_pinned=new_pinned,
+                store=writer,
+                active_session_manager=active_session_manager,
+            )
 
     def _confirm_delete(cards: Any) -> dict[str, str]:
         outcomes: dict[str, str] = {}
-        for card in cards:
-            outcomes[card.uid] = launch.delete_or_prune_session(
-                card,
-                store=store,
-                current_home=current_home,
-                current_session_id=current_session_id,
-            )
+        with _write_store() as writer:
+            for card in cards:
+                try:
+                    outcomes[card.uid] = launch.delete_or_prune_session(
+                        card,
+                        store=writer,
+                        current_home=current_home,
+                        current_session_id=current_session_id,
+                    )
+                except (OSError, sqlite3.Error):
+                    _LOGGER.warning("Cannot delete session %s", card.session_id, exc_info=True)
+                    outcomes[card.uid] = "error"
         return outcomes
 
     stop_event = threading.Event()
@@ -539,7 +517,7 @@ async def _run_interactive_browser(
                         else None,
                         source=home_rec.source or "refresh",
                     )
-                    updated += stats.sessions_updated
+                    updated += stats.sessions_updated + stats.pruned_marked
                 except Exception:
                     continue
         return updated
@@ -547,25 +525,100 @@ async def _run_interactive_browser(
     async def _background_refresh() -> int:
         return await asyncio.to_thread(_refresh_homes_in_thread)
 
-    selection = await picker.run_session_browser(
-        state,
-        on_query_change=loader,
-        on_toggle_hide_dir=_toggle_hide_dir,
-        on_toggle_pin=_toggle_pin,
-        on_confirm_delete=_confirm_delete,
-        on_background_refresh=_background_refresh,
-        refresh_stop_event=stop_event,
-    )
-    if selection is None:
-        return _action_result(message="Session browser closed.")
+    def _loader(connection: Any, snapshot: Any) -> Any:
+        return _build_query_loader(
+            connection,
+            live_snapshot=snapshot,
+            live_map={},
+            current_home=current_home,
+            current_cwd=current_cwd,
+        )
 
+    if run_sheet is not None:
+        from _session_finder.live_sheet import SessionFinderSheet
+
+        # Each search owns its connection: closing the sheet can cancel the await
+        # while the SQLite worker is still finishing a read.
+        snapshot = ({}, {})
+
+        def _read(request: Any) -> None:
+            with store_mod.FinderStore(db_path, read_only=True) as reader:
+                _loader(reader, snapshot)(request)
+
+        def _index() -> None:
+            with store_mod.FinderStore(db_path) as writer:
+                _ensure_bootstrapped(
+                    writer,
+                    config=config,
+                    current_home=current_home,
+                    current_cwd=current_cwd,
+                    is_tui=False,
+                    cancel_event=stop_event,
+                )
+
+        async def _prepare() -> None:
+            nonlocal snapshot
+            snapshot, _ = await asyncio.gather(
+                asyncio.to_thread(launch.fetch_live_terminal_snapshot),
+                asyncio.to_thread(_index),
+            )
+
+        sheet = SessionFinderSheet(
+            state,
+            prepare=_prepare,
+            read=_read,
+            refresh=_background_refresh,
+            toggle_hide=_toggle_hide_dir,
+            toggle_pin=_toggle_pin,
+            confirm_delete=_confirm_delete,
+        )
+        try:
+            selection = await run_sheet(sheet)
+        finally:
+            stop_event.set()
+        if selection is None:
+            return _action_result()
+    else:
+        snapshot = await asyncio.to_thread(launch.fetch_live_terminal_snapshot)
+        loader = _loader(store, snapshot)
+        loader(state)
+        # Older hosts and the standalone CLI have already yielded the terminal.
+        try:
+            from fast_agent.command_actions import TerminalInteractionUnavailable
+        except ImportError:
+            class TerminalInteractionUnavailable(RuntimeError):
+                pass
+
+        try:
+            with getattr(ctx, "terminal_interaction", nullcontext)():
+                selection = await picker.run_session_browser(
+                    state,
+                    on_query_change=loader,
+                    on_toggle_hide_dir=_toggle_hide_dir,
+                    on_toggle_pin=_toggle_pin,
+                    on_confirm_delete=_confirm_delete,
+                    on_background_refresh=_background_refresh,
+                    refresh_stop_event=stop_event,
+                )
+        except TerminalInteractionUnavailable:
+            if state.scope == "dirs":
+                return _action_result(message=render.render_dirs_card(
+                    state.visible_dirs, window_label=dirs_window_label, color=False,
+                ))
+            return _action_result(markdown=render.render_sessions_markdown(
+                state.visible_hits, parsed=state.parsed, current_home=current_home,
+            ))
+        if selection is None:
+            return _action_result(message="Session browser closed.")
+
+    hit = state.current_hit
     return await _finish_launch_selection(
         store,
         card=selection.card,
         option=selection.option,
         config=config,
         current_home=current_home,
-        live_info=live_map.get(selection.card.uid),
+        live_info=hit.live_terminal if hit else None,
         color=color,
     )
 
@@ -641,7 +694,7 @@ async def _handle_ask(
     current_cwd: str | None,
 ) -> Any:
     if not question.strip():
-        return _action_result(message="Usage: /sessions ask <question> [--fast]")
+        return _action_result(message="Usage: /session ask <question> [--fast]")
 
     parsed = query.parse_query(question)
     candidates = store.search(
@@ -795,19 +848,20 @@ async def _handle_ask(
             prefill = (
                 f"/resume {top_card.session_id}"
                 if same
-                else f"/sessions open {top_card.session_id}"
+                else f"/session open {top_card.session_id}"
             )
 
     return _action_result(markdown=md, buffer_prefill=prefill)
 
 
 async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActionResult:
-    """Handle the ``/sessions`` slash command."""
+    """Handle the ``/session`` slash command."""
     config = _plugin_config(ctx)
     db_path = store_mod.resolve_db_path(config)
     current_home, current_cwd, current_session_id = _resolve_session_context(ctx)
     active_session_manager = getattr(getattr(ctx, "context", None), "session_manager", None)
     is_tui = bool(getattr(ctx, "is_tui", False))
+    show_spinner = is_tui and getattr(ctx, "run_sheet", None) is None
 
     raw_args = (ctx.arguments or "").strip()
     try:
@@ -817,11 +871,16 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
 
     sub = tokens[0].casefold() if tokens else ""
     if sub == "help" or sub in ("-h", "--help"):
+        if getattr(ctx, "run_sheet", None) is not None:
+            # Live renders plugin messages as Rich markup, including [query].
+            from rich.markup import escape
+
+            return _action_result(message=escape(_SESSIONS_HELP))
         return _action_result(message=_SESSIONS_HELP)
 
     if sub == "herdr-plugin":
         if len(tokens) != 1:
-            return _action_result(message="Usage: /sessions herdr-plugin")
+            return _action_result(message="Usage: /session herdr-plugin")
         message = await asyncio.to_thread(herdr_install.install, _PLUGIN_DIR)
         return _action_result(message=message)
 
@@ -903,7 +962,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
             store_cm = store_mod.FinderStore(db_path)
         with store_cm as store:
             with _rich_status_ctx(
-                "Session Finder: sweeping workspaces…", enabled=is_tui and not plain
+                "Session Finder: sweeping workspaces…", enabled=show_spinner and not plain
             ) as status_ui:
                 def _on_progress(prog: Any) -> None:
                     if status_ui is not None and hasattr(status_ui, "update"):
@@ -930,19 +989,25 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
         return _action_result(message=card)
 
     with store_mod.FinderStore(db_path) as store:
-        await _ensure_bootstrapped(
-            store,
-            config=config,
-            current_home=current_home,
-            current_cwd=current_cwd,
-            allow_auto_sweep=True,
-            is_tui=is_tui,
+        # Native browsers open before scanning workspaces. Text commands and the
+        # classic picker still need a populated index before they can render.
+        browsing = sub not in ("hide", "unhide", "show", "open", "ask", "?", "dirs") or (
+            sub == "dirs" and "--browse" in tokens[1:]
         )
+        if not (browsing and is_tui and getattr(ctx, "run_sheet", None) is not None):
+            await asyncio.to_thread(
+                _ensure_bootstrapped,
+                store,
+                config=config,
+                current_home=current_home,
+                current_cwd=current_cwd,
+                is_tui=show_spinner,
+            )
 
         if sub in ("hide", "unhide"):
             target = " ".join(tokens[1:]).strip()
             if not target:
-                return _action_result(message=f"Usage: /sessions {sub} <directory>")
+                return _action_result(message=f"Usage: /session {sub} <directory>")
             hidden = sub == "hide"
             matched = store.set_home_hidden(target, hidden)
             if not matched:
@@ -973,6 +1038,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
             if browse and is_tui:
                 return await _run_interactive_browser(
                     store,
+                    ctx,
                     initial_scope="dirs",
                     initial_query="",
                     config=config,
@@ -1004,7 +1070,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
             plain = "--plain" in tokens[1:]
             id_tokens = [t for t in tokens[1:] if t != "--plain"]
             if not id_tokens:
-                return _action_result(message="Usage: /sessions show <session-id>")
+                return _action_result(message="Usage: /session show <session-id>")
             card_obj = store.get_session(id_tokens[0], current_home=current_home)
             if card_obj is None:
                 return _action_result(message=f"Session `{id_tokens[0]}` not found in index.")
@@ -1047,7 +1113,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
                 else:
                     id_tokens.append(tok)
             if not id_tokens:
-                return _action_result(message="Usage: /sessions open <session-id> [--pane|--copy|--here]")
+                return _action_result(message="Usage: /session open <session-id> [--pane|--copy|--here]")
             card_obj = store.get_session(id_tokens[0], current_home=current_home)
             if card_obj is None:
                 return _action_result(message=f"Session `{id_tokens[0]}` not found in index.")
@@ -1117,6 +1183,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
         if is_tui:
             return await _run_interactive_browser(
                 store,
+                ctx,
                 initial_scope=scope,
                 initial_query=initial_query,
                 config=config,
@@ -1156,7 +1223,7 @@ async def sessions_command(ctx: PluginCommandActionContext) -> PluginCommandActi
 async def complete_sessions(
     ctx: PluginCommandCompletionContext,
 ) -> list[PluginCommandCompletion]:
-    """Contextual SQLite-only tab completion for ``/sessions`` (never walks disk)."""
+    """Contextual SQLite-only tab completion for ``/session`` (never walks disk)."""
     return await asyncio.to_thread(_complete_sessions_sync, ctx)
 
 
@@ -1202,7 +1269,7 @@ def _complete_sessions_sync(
             "unhide": "Unhide a directory",
             "status": "Show SQLite index diagnostics",
             "herdr-plugin": "Install the bundled Herdr App mod",
-            "help": "Show /sessions usage help",
+            "help": "Show /session usage help",
         }
         for sub_name in _SUBCOMMANDS:
             _add(sub_name, sub_details.get(sub_name))
@@ -1332,7 +1399,7 @@ async def on_post_user_turn(ctx: PluginPostUserTurnContext) -> None:
                 workspace_dir = ws_dir
             if current_session is not None and isinstance(base_dir, Path):
                 info = getattr(current_session, "info", None)
-                name = getattr(info, "name", None)
+                name = getattr(current_session, "session_id", None) or getattr(info, "name", None)
                 if isinstance(name, str) and name:
                     candidate = base_dir / name
                     if candidate.is_dir():
@@ -1378,7 +1445,7 @@ async def _cli_main(argv: list[str]) -> int:
 
     is_tty = sys.stdout.isatty() and sys.stdin.isatty()
     fake_ctx = SimpleNamespace(
-        command_name="sessions",
+        command_name="session",
         arguments=shlex.join(argv) if argv else "",
         agent=None,
         settings=None,

@@ -230,7 +230,7 @@ async def sessions_search(
         else:
             _, shell_cmd = launch.build_resume_command(card, launch_prefix=launch_prefix)
             resume_command = (
-                f"/resume {card.session_id}" if same else f"/sessions open {card.session_id}"
+                f"/resume {card.session_id}" if same else f"/session open {card.session_id}"
             )
         live_info = live_map.get(card.uid)
         results.append(
@@ -289,7 +289,7 @@ async def sessions_read(
     else:
         _, shell_cmd = launch.build_resume_command(card, launch_prefix=_launch_prefix(config))
         resume_command = (
-            f"/resume {card.session_id}" if same else f"/sessions open {card.session_id}"
+            f"/resume {card.session_id}" if same else f"/session open {card.session_id}"
         )
 
     return {
@@ -355,13 +355,13 @@ async def sessions_open(
             "parent_session_id": parent_sid,
             "title": card.display_title,
             "directory": card.pretty_path,
-            "user_command": f"/sessions show {card.session_id}",
+            "user_command": f"/session show {card.session_id}",
             "resume_command": None,
             "shell_command": None,
         }
 
     resume_cmd = f"/resume {card.session_id}"
-    user_cmd = resume_cmd if same else f"/sessions open {card.session_id}"
+    user_cmd = resume_cmd if same else f"/session open {card.session_id}"
     _, shell_cmd = launch.build_resume_command(card, launch_prefix=_launch_prefix(config))
 
     if card.state == "pruned":

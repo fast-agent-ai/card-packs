@@ -160,7 +160,7 @@ def render_dirs_card(
         empty = Panel(
             Text(
                 f"No session activity found for window '{window_label}'.\n"
-                "Run `/sessions sweep` to index `.fast-agent` workspaces.",
+                "Run `/session sweep` to index `.fast-agent` workspaces.",
                 style="bright_black",
             ),
             title=Text(f"Session Finder · Directories ({window_label})", style="bold bright_cyan"),
@@ -217,7 +217,7 @@ def render_dirs_card(
 
     subtitle = (
         f"[bright_black]{len(summaries)} dirs · {total_sessions} sessions · "
-        f"{total_turns} turns · `/sessions dirs --browse` for interactive[/bright_black]"
+        f"{total_turns} turns · `/session dirs --browse` for interactive[/bright_black]"
     )
     panel = Panel(
         table,
@@ -392,7 +392,7 @@ def render_status_card(
     color: bool = True,
     width: int = 96,
 ) -> str:
-    """Render a Rich 16-color ANSI diagnostics card for ``/sessions status``."""
+    """Render a Rich 16-color ANSI diagnostics card for ``/session status``."""
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="bold cyan", no_wrap=True)
     grid.add_column()
@@ -457,7 +457,7 @@ def render_sessions_markdown(
     if not hits:
         return (
             f"{header}\n\n"
-            "No matching sessions found. Try broadening your query or running `/sessions sweep`."
+            "No matching sessions found. Try broadening your query or running `/session sweep`."
         )
 
     now_ms = int(time.time() * 1000)
@@ -489,10 +489,10 @@ def render_sessions_markdown(
         if card.parent_uid is not None or not card.resumable:
             detail = (
                 f"   ID: `{card.session_id}` · _non-resumable child session_ · "
-                f"Inspect: `/sessions show {card.session_id}`"
+                f"Inspect: `/session show {card.session_id}`"
             )
         else:
-            cmd_hint = f"`/resume {card.session_id}`" if same else f"`/sessions open {card.session_id}`"
+            cmd_hint = f"`/resume {card.session_id}`" if same else f"`/session open {card.session_id}`"
             detail = f"   ID: `{card.session_id}` · Open: {cmd_hint}"
         if hit.snippet:
             clean_snip = _format_markdown_snippet(hit.snippet)
@@ -510,12 +510,12 @@ def render_ask_markdown(
     *,
     current_home: str | None = None,
 ) -> str:
-    """Render grounded ``/sessions ask`` reranked results as Markdown."""
+    """Render grounded ``/session ask`` reranked results as Markdown."""
     lines: list[str] = [f"### Sessions matching: _{question}_", ""]
     if not ranked_items:
         lines.append(
             "No relevant sessions found in the local index. "
-            "Run `/sessions sweep` if you have workspaces that haven't been indexed yet."
+            "Run `/session sweep` if you have workspaces that haven't been indexed yet."
         )
         return "\n".join(lines)
 
@@ -533,10 +533,10 @@ def render_ask_markdown(
         if card.parent_uid is not None or not card.resumable:
             lines.append(
                 f"   ID: `{card.session_id}` · _non-resumable child session_ · "
-                f"Inspect: `/sessions show {card.session_id}`"
+                f"Inspect: `/session show {card.session_id}`"
             )
         else:
-            open_cmd = f"/resume {card.session_id}" if same else f"/sessions open {card.session_id}"
+            open_cmd = f"/resume {card.session_id}" if same else f"/session open {card.session_id}"
             lines.append(f"   ID: `{card.session_id}` · Open: `{open_cmd}`")
 
     return "\n".join(lines)

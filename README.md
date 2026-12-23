@@ -38,13 +38,16 @@ Install reusable plugins from the same registry:
 fast-agent plugins add agent-finder
 fast-agent plugins add edit-assistant
 fast-agent plugins add session-html
-fast-agent plugins add discover
 fast-agent plugins add price-calculator
 fast-agent plugins add llm-perf
 fast-agent plugins add mermaid-render
 fast-agent plugins add usage-tracker
 fast-agent plugins add session-finder
 ```
+
+The `discover` plugin is deprecated and no longer included in the `recommended`
+bundle. Current versions of fast-agent include `/discover` by default. Older
+clients can still install the plugin with `fast-agent plugins add discover`.
 
 ### Maintaining plugins
 

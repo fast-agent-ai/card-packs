@@ -1,12 +1,12 @@
 # Session Finder (`session-finder`)
 
-Cross-directory session discovery, full-text search, directory activity overview, grounded natural-language search (`/sessions ask`), and smart resume/Herdr pane launching for `fast-agent`.
+Cross-directory session discovery, full-text search, directory activity overview, grounded natural-language search (`/session ask`), and smart resume/Herdr pane launching for `fast-agent`.
 
 ## Features
 
-- **Interactive `/sessions` Browser**: Inline `prompt_toolkit` picker with responsive wide/narrow split layout, instant FTS5 full-text search, live Herdr terminal detection, day-grouped recency browsing, and rich session previews.
-- **Directory Activity Overview (`/sessions dirs`)**: 16-color ANSI Rich summary cards with 14-day Unicode sparklines (`▁▂▃▄▅▆▇█`), git branches, session/turn totals, and interactive drill-down (`--browse`).
-- **Grounded Natural-Language Search (`/sessions ask <question>`)**: Retrieves candidates from SQLite FTS5, reranks and explains them using an ephemeral tool-less LLM call (`use_history=False`, `tool_choice="none"`), and strictly validates every returned session ID against the local index. Pass `--fast` for 100% local FTS5 ranking with no LLM call.
+- **Interactive `/session` Browser**: Native Live sheet in fullscreen and scrollback, or an inline `prompt_toolkit` picker in the classic interface. Both use the same FTS5 index, Herdr pane detection, previews, and smart resume actions.
+- **Directory Activity Overview (`/session dirs`)**: 16-color ANSI Rich summary cards with 14-day Unicode sparklines (`▁▂▃▄▅▆▇█`), git branches, session/turn totals, and interactive drill-down (`--browse`).
+- **Grounded Natural-Language Search (`/session ask <question>`)**: Retrieves candidates from SQLite FTS5, reranks and explains them using an ephemeral tool-less LLM call (`use_history=False`, `tool_choice="none"`), and strictly validates every returned session ID against the local index. Pass `--fast` for 100% local FTS5 ranking with no LLM call.
 - **Smart Launch & Cross-Directory Resume**:
   - Live Herdr session → focuses the existing live pane.
   - Same workspace home → prefills `/resume <id>` directly into the prompt.
@@ -17,6 +17,12 @@ Cross-directory session discovery, full-text search, directory activity overview
 - **Incremental `post_user_turn` Indexing**: Automatically keeps the local index fresh after every user turn.
 
 ## Installation
+
+Session Finder 0.5 requires fast-agent 0.10.86 or newer. It extends the built-in
+`/session` command instead of adding a second shortcut. `/session` opens the
+browser, `/session list` still prints recent sessions, and `/session help`
+shows both search and management commands. Use `/session -- list` to search
+for a word that would otherwise be a command.
 
 Install from the `card-packs` registry:
 
@@ -35,15 +41,15 @@ plugins:
 ### Herdr App picker
 
 The optional native picker works from anywhere in Herdr App, including a plain
-shell. It uses the same local index as `/sessions`; it does not run an LLM or
-index your files. Run `/sessions` or `/sessions sweep` in fast-agent first if
+shell. It uses the same local index as `/session`; it does not run an LLM or
+index your files. Run `/session` or `/session sweep` in fast-agent first if
 the index hasn't been created yet.
 
 With Herdr App 0.1.18 or newer on your PATH, run this in fast-agent on the
 computer that runs the Herdr window:
 
 ```text
-/sessions herdr-plugin
+/session herdr-plugin
 ```
 
 This validates and installs the bundled mod under Herdr's config directory
@@ -79,7 +85,7 @@ register machines, open a separate SSH connection, or fall back to launching
 locally.
 
 Install Session Finder 0.4.0 or newer globally on each remote you want to browse,
-with `python3` on its Herdr PATH. Run `/sessions` or `/sessions sweep` on that
+with `python3` on its Herdr PATH. Run `/session` or `/session sweep` on that
 machine if it doesn't have an index yet. Only your viewing machine needs the
 Herdr mod. The remote bridge queries SQLite on the remote machine and returns
 matching metadata and bounded snippets over the existing Herdr connection;
@@ -89,28 +95,28 @@ For a source checkout or custom local fast-agent plugin directory, set
 `bridgePath` in the copied mod's `settings.js` to an absolute path to
 `finder_bridge.py`. For remotes the bridge is found under the remote machine's
 `FAST_AGENT_HOME`, or its `~/.fast-agent` by default.
-Keep using `/sessions` for grounded `ask`, resuming in the current fast-agent
+Keep using `/session` for grounded `ask`, resuming in the current fast-agent
 prompt, and index maintenance.
 
 ## Slash Command Usage
 
 ```text
-/sessions [query]                      Interactive session browser (or Markdown search in non-TUI)
-/sessions all | here | live [query]    Open browser scoped to all, current home, or live panes
-/sessions dirs [7d|30d|90d|all] [--browse] [--all] [--plain]
-/sessions ask <question> [--fast]      Grounded natural-language session search
-/sessions show <id> [--plain]          Show detailed summary card for one session
-/sessions open <id> [--pane|--copy|--here]
-/sessions sweep [paths...] [--all] [--dry-run] [--plain]
-/sessions hide <dir> | unhide <dir>    Hide or restore noisy workspaces
-/sessions status [--plain]             Show SQLite index diagnostics
-/sessions herdr-plugin                 Install the bundled Herdr App mod locally
-/sessions help                         Show command usage
+/session [query]                      Interactive session browser (or Markdown search in non-TUI)
+/session all | here | live [query]    Open browser scoped to all, current home, or live panes
+/session dirs [7d|30d|90d|all] [--browse] [--all] [--plain]
+/session ask <question> [--fast]      Grounded natural-language session search
+/session show <id> [--plain]          Show detailed summary card for one session
+/session open <id> [--pane|--copy|--here]
+/session sweep [paths...] [--all] [--dry-run] [--plain]
+/session hide <dir> | unhide <dir>    Hide or restore noisy workspaces
+/session status [--plain]             Show SQLite index diagnostics
+/session herdr-plugin                 Install the bundled Herdr App mod locally
+/session help                         Show command usage
 ```
 
 ### Search Facets
 
-Type directly in the browser or pass inline tokens to `/sessions`:
+Type directly in the browser or pass inline tokens to `/session`:
 
 - `@<dir>` or `dir:<dir>` — filter by workspace/repository name
 - `model:<name>` — filter by model
@@ -119,9 +125,20 @@ Type directly in the browser or pass inline tokens to `/sessions`:
 
 ### Interactive Keybindings
 
+In Live, `/session` opens inside the current display. Use `Tab` to switch
+between All, Here, Live, and Dirs. Press `/` to search (including terms that
+start with shortcut letters like `p` or `d`). `Enter` leaves search, then the
+footer shows what `Enter` will do for the selected session. Use `?` or `F1`
+to inspect a session on a narrow terminal, and `Shift+↑/↓` to scroll a split
+preview. `Esc` backs out of menus, clears a filter, returns from a directory,
+or closes the sheet without applying marks. In Dirs, use `h` in the list to
+show hidden workspaces. When reviewing deletion, wait for the warning before
+pressing `y`; typeahead and pasted confirmations are ignored. Hosts without native sheet support
+use the classic browser, or text results when terminal handoff is unavailable.
+
 | Key | Action |
 | --- | --- |
-| `/` or `Ctrl+F` | Focus live FTS5 & facet search (`Enter`, `↓`, or `Esc` returns to list keeping filter) |
+| `/` or `Ctrl+F` | Focus live FTS5 & facet search (`Enter` or `↓` returns to list keeping filter) |
 | `d` | Mark or unmark highlighted session for delete/prune (highlighted in red with `✗`) |
 | `x` / `D` / `Delete` | Open delete/prune confirmation for marked sessions (`y` confirms; `n`/`Enter`/`Esc` cancels) |
 | `p` | Toggle pin (`★`) immediately on highlighted session (persists to `session.json` + index) |
@@ -173,7 +190,7 @@ python3 ~/.fast-agent/plugins/session-finder/session_finder.py sweep ~/source
 
 ## Privacy & Storage
 
-- All indexing, browsing, FTS5 search, `/sessions dirs`, `/sessions show`, and `/sessions ask --fast` run strictly locally against `~/.fast-agent/session-finder/finder.sqlite3` (SQLite WAL mode).
-- Running `/sessions ask <question>` (without `--fast`) sends bounded metadata/snippet summaries of the top candidate sessions to your active LLM provider for reranking (in an ephemeral, tool-less call with candidates fenced as untrusted data).
+- All indexing, browsing, FTS5 search, `/session dirs`, `/session show`, and `/session ask --fast` run strictly locally against `~/.fast-agent/session-finder/finder.sqlite3` (SQLite WAL mode).
+- Running `/session ask <question>` (without `--fast`) sends bounded metadata/snippet summaries of the top candidate sessions to your active LLM provider for reranking (in an ephemeral, tool-less call with candidates fenced as untrusted data).
 - The data directory is created with `0700` permissions and the SQLite database file with `0600` permissions.
 - Pruned sessions retain searchable metadata tombstones marked `⊘ pruned`.

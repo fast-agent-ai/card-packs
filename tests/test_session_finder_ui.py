@@ -593,7 +593,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             )
         )
         return SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments=arguments,
             agent=agent,
             settings=settings,
@@ -603,6 +603,18 @@ class ToolsAndCommandsTests(unittest.TestCase):
             message_history=stored_history,
             load_message_history=_load_history,
         )
+
+    def test_live_help_includes_search_and_native_session_arguments(self) -> None:
+        from rich.text import Text
+
+        ctx = self._make_ctx("help", is_tui=True)
+        ctx.run_sheet = object()
+        result = asyncio.run(session_finder.sessions_command(ctx))
+        help_text = Text.from_markup(result.message).plain
+        self.assertIn("/session [query]", help_text)
+        self.assertIn("/session resume [id|number]", help_text)
+        self.assertIn("/session -- list", help_text)
+        self.assertNotIn("/sessions", help_text)
 
     def test_finder_tools_search_read_and_open(self) -> None:
         ctx = SimpleNamespace(
@@ -649,7 +661,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             )
         )
         ctx_top = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments="",
             current_token="",
             completed_tokens=(),
@@ -663,7 +675,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         self.assertIn("@proj-a", values)
 
         ctx_show = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments="show ",
             current_token="",
             completed_tokens=("show",),
@@ -674,7 +686,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         self.assertIn(self.card_a.session_id, {c.value for c in show_items})
 
         ctx_dirs = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments="dirs ",
             current_token="3",
             completed_tokens=("dirs",),
@@ -686,7 +698,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
 
         # After a window is already given, dirs should only offer unused flags.
         ctx_dirs_after = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments="dirs 7d --plain ",
             current_token="",
             completed_tokens=("dirs", "7d", "--plain"),
@@ -698,7 +710,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
 
         # show/open after an id should only offer flags, not repeat session ids.
         ctx_show_after = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments=f"show {self.card_a.session_id} ",
             current_token="",
             completed_tokens=("show", self.card_a.session_id),
@@ -711,7 +723,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         )
 
         ctx_open_after = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments=f"open {self.card_a.session_id} ",
             current_token="",
             completed_tokens=("open", self.card_a.session_id),
@@ -725,7 +737,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
 
         # sweep, status, ask, and scope subcommands should offer contextual flags/filters.
         ctx_sweep = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments="sweep --all ",
             current_token="",
             completed_tokens=("sweep", "--all"),
@@ -738,7 +750,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         )
 
         ctx_status = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments="status ",
             current_token="",
             completed_tokens=("status",),
@@ -751,7 +763,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         )
 
         ctx_ask = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments="ask what did we do ",
             current_token="",
             completed_tokens=("ask", "what", "did", "we", "do"),
@@ -764,7 +776,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         )
 
         ctx_all = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments="all ",
             current_token="",
             completed_tokens=("all",),
@@ -850,7 +862,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         self.assertEqual(data["schema_version"], 3)
         self.assertEqual(data["name"], "session-finder")
         self.assertEqual(data["version"], models.PLUGIN_VERSION)
-        self.assertIn("sessions", data["commands"])
+        self.assertEqual(set(data["commands"]), {"session"})
         self.assertIn("post_user_turn", data["hooks"])
         self.assertEqual(
             set(data["tools"].keys()),
@@ -874,7 +886,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         self.assertEqual(loaded.schema_version, 3)
         self.assertEqual(loaded.name, "session-finder")
         self.assertEqual(loaded.version, models.PLUGIN_VERSION)
-        self.assertIn("sessions", loaded.commands)
+        self.assertEqual(set(loaded.commands), {"session"})
         self.assertIsNotNone(loaded.post_user_turn)
 
         # Load all three host entrypoints through fast-agent's real loaders
@@ -900,7 +912,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             )
         )
         ctx_top = SimpleNamespace(
-            command_name="sessions",
+            command_name="session",
             arguments="",
             current_token="",
             completed_tokens=(),
@@ -966,7 +978,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
                 )
             )
             ctx = SimpleNamespace(
-                command_name="sessions",
+                command_name="session",
                 arguments=f"sweep --dry-run --plain {self.ws_a}",
                 agent=None,
                 settings=settings,
@@ -1083,7 +1095,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
         self.assertIsNone(open_res["resume_command"])
         self.assertIsNone(open_res["shell_command"])
 
-        # 4. /sessions open <child_id> falls back to show_summary without --resume
+        # 4. /session open <child_id> falls back to show_summary without --resume
         with patch.object(launch, "probe_live_sessions", return_value={}):
             cmd_open = asyncio.run(
                 session_finder.sessions_command(self._make_ctx("open 261130-1005-chld"))
@@ -1135,6 +1147,212 @@ class ToolsAndCommandsTests(unittest.TestCase):
             self.assertIn(card_b.uid, live_map)
             self.assertEqual(live_map[card_b.uid].terminal_id, "t9ab")
 
+    def _run_native(self, args, drive):
+        ctx = self._make_ctx(args, is_tui=True)
+        ctx.run_sheet = drive
+        ctx.terminal_interaction = lambda: self.fail("Native sheets must not take the TTY")
+        with (
+            patch.object(launch, "fetch_live_terminal_snapshot", return_value=({}, {})),
+            patch.object(scanner, "scan_home", return_value=models.SweepStats()),
+            patch.object(picker, "run_session_browser", side_effect=AssertionError("classic picker")),
+        ):
+            return asyncio.run(session_finder.sessions_command(ctx))
+
+    def test_native_search_preview_actions_and_resume(self) -> None:
+        from fast_agent.ui.live.sheet_host import KeyEvent, PasteEvent, layout_frame
+
+        async def drive(sheet):
+            await sheet.initial_effect()()
+            frame = sheet.frame()
+            self.assertEqual(len(frame.rows), 2)
+            for width in (40, 72, 120):
+                lines = layout_frame(sheet.frame(cols=width), width, 16)
+                self.assertTrue(all(line.cell_len <= width for line, _ in lines))
+            await sheet.handle(PasteEvent("sqlite")).effect()
+            frame = sheet.frame()
+            self.assertEqual([r.key for r in frame.rows], [self.card_b.uid])
+            self.assertIn("busy_timeout", " ".join(line.plain for line in frame.detail.lines))
+            await sheet.handle(KeyEvent("escape")).effect()
+            await sheet.handle(KeyEvent("tab")).effect()
+            self.assertEqual([r.key for r in sheet.frame().rows], [self.card_a.uid])
+            sheet.handle(KeyEvent("ctrl_o"))
+            self.assertIn("insert_reference", [r.key for r in sheet.frame().rows])
+            sheet.handle(KeyEvent("escape"))
+            step = sheet.handle(KeyEvent("enter"))
+            self.assertTrue(step.done)
+            return step.result
+
+        result = self._run_native("", drive)
+        self.assertEqual(result.buffer_prefill, f"/resume {self.card_a.session_id}")
+
+    def test_native_directory_drill_and_safe_cancel(self) -> None:
+        from fast_agent.ui.live.sheet_host import KeyEvent, PasteEvent, TextEvent
+
+        async def drive(sheet):
+            await sheet.initial_effect()()
+            frame = sheet.frame()
+            self.assertIn("7d", frame.summary)
+            self.assertIn("last 14 days", " ".join(line.plain for line in frame.detail.lines))
+            await sheet.handle(KeyEvent("enter")).effect()
+            self.assertEqual(len(sheet.frame().rows), 1)
+            sheet.handle(TextEvent("d"))
+            sheet.handle(TextEvent("x"))
+            self.assertEqual(sheet.frame().status_kind, "warning")
+            sheet.handle(PasteEvent("y"))
+            self.assertEqual(sheet.frame().status_kind, "warning")
+            sheet.handle(KeyEvent("escape"))
+            await sheet.handle(KeyEvent("escape")).effect()
+            self.assertEqual(len(sheet.frame().rows), 2)
+            self.assertTrue(sheet.handle(KeyEvent("escape")).done)
+
+        with patch.object(launch, "delete_or_prune_session") as delete:
+            result = self._run_native("dirs --browse 7d", drive)
+            delete.assert_not_called()
+        self.assertIsNone(result.message)
+        self.assertIsNone(result.buffer_prefill)
+
+    def test_native_delete_needs_visible_review_and_runs_once_off_loop(self) -> None:
+        import threading
+
+        from fast_agent.ui.live.sheet_host import SheetHost
+        from fast_agent.ui.live.stream_session import TerminalInputParser
+
+        ui_thread = threading.get_ident()
+        calls = []
+        release = threading.Event()
+
+        def delete(card, **kwargs):
+            calls.append((card.uid, threading.get_ident()))
+            release.wait(3)
+            return "busy"
+
+        async def drive(sheet):
+            ready = asyncio.Event()
+            finished = asyncio.Event()
+
+            def redraw():
+                frame = sheet.frame()
+                if frame.rows:
+                    ready.set()
+                if "active/busy" in frame.status:
+                    finished.set()
+
+            host = SheetHost(sheet, on_redraw=redraw)
+            parser = TerminalInputParser()
+
+            def send(data):
+                for event in parser.feed(data):
+                    host.handle_event(event)
+
+            try:
+                await asyncio.wait_for(ready.wait(), 3)
+                send(b"dxy")
+                self.assertIn("Delete 1", host.frame().title)
+                self.assertIn("Not deleted", host.frame().status)
+                send(b"n")
+                send(b"\x1b[3~y")  # Delete key + y, separate events in one read.
+                self.assertIn("Not deleted", host.frame().status)
+                await asyncio.sleep(0.4)
+                send(b"\x1b[200~y\x1b[201~")
+                self.assertEqual(calls, [])
+                send(b"yy")
+                self.assertIn("Deleting", host.frame().status)
+                release.set()
+                await asyncio.wait_for(finished.wait(), 3)
+                self.assertEqual([uid for uid, _ in calls], [self.card_a.uid])
+                self.assertNotEqual(calls[0][1], ui_thread)
+            finally:
+                release.set()
+                host.finish(None)
+
+        with patch.object(launch, "delete_or_prune_session", side_effect=delete):
+            self._run_native("", drive)
+
+    def test_native_hidden_directories_and_focused_backspace(self) -> None:
+        from fast_agent.ui.live.sheet_host import KeyEvent, TextEvent
+
+        async def drive(sheet):
+            await sheet.initial_effect()()
+            sheet.handle(TextEvent("/"))
+            sheet.handle(KeyEvent("backspace"))
+            self.assertNotIn("hidden included", sheet.frame().summary)
+            sheet.handle(KeyEvent("escape"))
+            await sheet.handle(KeyEvent("ctrl_x")).effect()
+            self.assertEqual(len(sheet.frame().rows), 1)
+            await sheet.handle(TextEvent("h")).effect()
+            self.assertEqual(len(sheet.frame().rows), 2)
+            self.assertTrue(any(row.dim for row in sheet.frame().rows))
+
+        self._run_native("dirs --browse", drive)
+
+    def test_native_prune_only_refresh_disables_resume(self) -> None:
+        def scan(store, home_path, **kwargs):
+            if str(home_path) == self.card_a.home_dir:
+                return models.SweepStats(pruned_marked=store.mark_pruned([self.card_a.session_dir]))
+            return models.SweepStats()
+
+        async def drive(sheet):
+            await sheet.initial_effect()()
+            self.assertTrue(sheet.frame().rows[0].dim)
+            selected = sheet.handle(KeyEvent("enter")).result
+            self.assertEqual(selected.option.action, "show_summary")
+
+        from fast_agent.ui.live.sheet_host import KeyEvent
+
+        ctx = self._make_ctx("here", is_tui=True)
+        ctx.run_sheet = drive
+        with (
+            patch.object(session_finder, "_ensure_bootstrapped"),
+            patch.object(launch, "fetch_live_terminal_snapshot", return_value=({}, {})),
+            patch.object(scanner, "scan_home", side_effect=scan),
+        ):
+            asyncio.run(session_finder.sessions_command(ctx))
+
+    def test_native_slow_search_cannot_replace_newer_results(self) -> None:
+        import threading
+
+        from fast_agent.ui.live.sheet_host import KeyEvent, PasteEvent
+
+        async def drive(sheet):
+            await sheet.initial_effect()()
+            started, release = threading.Event(), threading.Event()
+            read = sheet._read
+
+            def slow_read(request):
+                if request.query == "sqlite":
+                    started.set()
+                    release.wait(5)
+                read(request)
+
+            sheet._read = slow_read
+            old = asyncio.create_task(sheet.handle(PasteEvent("sqlite")).effect())
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                sheet.handle(KeyEvent("ctrl_u"))
+                await sheet.handle(PasteEvent("refactor")).effect()
+            finally:
+                release.set()
+                await old
+            self.assertEqual([r.key for r in sheet.frame().rows], [self.card_a.uid])
+
+        self._run_native("", drive)
+
+    def test_unavailable_terminal_returns_text_without_starting_picker(self) -> None:
+        from fast_agent.command_actions import TerminalInteractionUnavailable
+
+        def unavailable():
+            raise TerminalInteractionUnavailable("no tty")
+
+        ctx = self._make_ctx("sqlite", is_tui=True)
+        ctx.terminal_interaction = unavailable
+        with (
+            patch.object(launch, "fetch_live_terminal_snapshot", return_value=({}, {})),
+            patch.object(picker, "run_session_browser") as browser,
+        ):
+            res = asyncio.run(session_finder.sessions_command(ctx))
+        browser.assert_not_called()
+        self.assertIn(self.card_b.session_id, res.markdown)
+
     def test_dirs_browse_carries_window_and_all_flags(self) -> None:
         captured_states: list[picker.SessionBrowserState] = []
 
@@ -1162,7 +1380,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
     def test_round2_regressions_status_dry_run_copy_and_drilldown(self) -> None:
         import sqlite3
 
-        # 1. /sessions status on a missing DB must NOT create the DB file
+        # 1. /session status on a missing DB must NOT create the DB file
         with tempfile.TemporaryDirectory() as tmp:
             missing_db = Path(tmp) / "fresh" / "finder.sqlite3"
             ctx_missing = SimpleNamespace(
@@ -1178,7 +1396,7 @@ class ToolsAndCommandsTests(unittest.TestCase):
             self.assertFalse(missing_db.exists())
             self.assertIn("0", res_missing.message)
 
-            # 2. /sessions status and sweep --dry-run on an incompatible v1 DB must NOT mutate it
+            # 2. /session status and sweep --dry-run on an incompatible v1 DB must NOT mutate it
             v1_db = Path(tmp) / "v1" / "finder.sqlite3"
             v1_db.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(str(v1_db))
@@ -1512,13 +1730,13 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
                     state.cursor = 2
                     self._dispatch_key(browser, "p")
                     self.assertTrue(state.hits[2].card.pinned)
-                    self.assertTrue(active_mgr.current_session.info.metadata.get("pinned"))
+                    self.assertTrue(active_mgr.current_session.snapshot.metadata.pinned)
                     disk_meta_busy = json.loads((sdir_busy / "session.json").read_text(encoding="utf-8"))
                     self.assertTrue(disk_meta_busy["metadata"].get("pinned"))
                     # Unpin busy session again so we can test busy guard below
                     self._dispatch_key(browser, "p")
                     self.assertFalse(state.hits[2].card.pinned)
-                    self.assertFalse(active_mgr.current_session.info.metadata.get("pinned"))
+                    self.assertFalse(active_mgr.current_session.snapshot.metadata.pinned)
 
                     # 2. Guard: cannot pin pruned ghost
                     state.cursor = 3
@@ -1642,7 +1860,7 @@ class InteractiveDeleteAndPinTests(unittest.TestCase):
                     surface="ext-pin",
                 )
                 try:
-                    ext_sess = ext_mgr.get_session("261201-1201-stpn")
+                    ext_sess = ext_mgr.load_session("261201-1201-stpn")
                     assert ext_sess is not None
                     ext_sess.set_pinned(True)
                 finally:

@@ -1,7 +1,7 @@
 // Session Finder: find any fast-agent session and get back to it.
 //
 // A keyboard-first palette over the session-finder index (the same Python index the
-// `/sessions` browser uses, reached through its JSON bridge). Type to search, ↑/↓ to move,
+// `/session` browser uses, reached through its JSON bridge). Type to search, ↑/↓ to move,
 // Enter to go: a live session is focused where it runs; a stopped one is resumed in a new
 // tab of the local space already in its folder, else in a new space on this computer.
 //
@@ -613,7 +613,7 @@ export default class SessionFinder extends View {
       if (e.code === "index_unavailable") {
         return this.message(t, {
           icon: "layers", tone: "warn", title: `No Finder index yet${on}`,
-          detail: `Run /sessions sweep in fast-agent${on} to discover existing sessions, then try again.`,
+          detail: `Run /session sweep in fast-agent${on} to discover existing sessions, then try again.`,
           actions: [this.smallButton(t, "sa-retry", "Try again", (cx) => this.search(cx, true))],
         });
       }
@@ -630,7 +630,7 @@ export default class SessionFinder extends View {
       if (q) return this.message(t, { icon: "search", title: `Nothing matches “${q}”`, detail: "Try fewer words, a folder (@repo), a model (model:sonnet) or a time (since:30d).", actions: wider });
       if (this.scope === "live") return this.message(t, { icon: "terminal", title: "No live sessions", detail: "Nothing from the index is running in a terminal right now.", actions: wider });
       if (here) return this.message(t, { icon: "folder", title: "No sessions here yet", detail: `Nothing recorded in ${tildify(here.cwd, home())}.`, actions: wider });
-      return this.message(t, { icon: "layers", title: this.machine == null ? "The index is empty" : `The index on ${this.machine} is empty`, detail: `Run /sessions sweep in fast-agent${this.machine == null ? "" : ` on ${this.machine}`} to index existing sessions.` });
+      return this.message(t, { icon: "layers", title: this.machine == null ? "The index is empty" : `The index on ${this.machine} is empty`, detail: `Run /session sweep in fast-agent${this.machine == null ? "" : ` on ${this.machine}`} to index existing sessions.` });
     }
     const rows = groupRows(this.items, this.query);
     return v_flex().id("sa-list").flex_1().min_h(0).py(6).overflow_y_scrollbar().track_scroll(this.scroll)

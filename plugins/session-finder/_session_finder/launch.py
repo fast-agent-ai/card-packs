@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import json
 import os
 import re
@@ -31,8 +32,19 @@ def _hc_binary() -> str | None:
     return shutil.which("hc")
 
 
+def _is_wsl() -> bool:
+    if sys.platform != "linux":
+        return False
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+    try:
+        return "microsoft" in os.uname().release.lower()
+    except AttributeError:
+        return False
+
+
 def _herdr_app_binary() -> str | None:
-    return shutil.which("herdr-app")
+    return shutil.which("herdr-app") or (shutil.which("herdr-app.exe") if _is_wsl() else None)
 
 
 def _tmux_binary() -> str | None:
@@ -1159,7 +1171,7 @@ def toggle_session_pin(
         curr = getattr(active_session_manager, "current_session", None)
         curr_dir = getattr(curr, "directory", None) if curr is not None else None
         curr_info = getattr(curr, "info", None) if curr is not None else None
-        curr_name = getattr(curr_info, "name", None) if curr_info is not None else None
+        curr_name = getattr(curr, "session_id", None) or getattr(curr_info, "name", None)
         if (
             curr is not None
             and curr_dir is not None
@@ -1187,10 +1199,17 @@ def toggle_session_pin(
         try:
             if not _canonical_session_dir_matches(manager, card, sdir):
                 return False, "Non-canonical session directory — inspection only."
-            sess = manager.get_session(card.session_id)
-            if sess is None:
-                return False, "Session metadata not found."
-            sess.set_pinned(new_pinned)
+            if hasattr(manager, "patch_unowned"):
+                def _pin(snapshot: Any) -> None:
+                    snapshot.metadata.pinned = new_pinned
+
+                if manager.patch_unowned(sdir, _pin) is None:
+                    return False, "Session metadata not found."
+            else:  # Legacy fast-agent, before the leased session API.
+                sess = manager.get_session(card.session_id)
+                if sess is None:
+                    return False, "Session metadata not found."
+                sess.set_pinned(new_pinned)
         except SessionBusyError:
             return False, "Session is active in another terminal — pin from that session."
         except Exception as exc:
@@ -1250,18 +1269,27 @@ def delete_or_prune_session(
     try:
         if not _canonical_session_dir_matches(manager, card, sdir):
             return "error"
-        if (sdir / "session.json").exists():
-            sess = manager.get_session(card.session_id)
-            if sess is None:
-                return "error"
-            if is_session_pinned(sess.info):
-                if store is not None:
-                    from . import scanner
-
-                    new_fp = scanner.compute_session_fingerprint(sdir)
-                    store.set_session_pinned(card.uid, True, fingerprint=new_fp)
-                return "pinned"
-        res = manager.delete_session_result(card.session_id)
+        delete = manager.delete_session_result
+        if "protect_pinned" in inspect.signature(delete).parameters:
+            res = delete(card.session_id, protect_pinned=True)
+        else:
+            # Older hosts only support a separate pin check before deletion.
+            pinned = False
+            if (sdir / "session.json").exists():
+                if hasattr(manager, "read_session"):
+                    target = manager.read_session(sdir)
+                else:
+                    sess = manager.get_session(card.session_id)
+                    target = sess.info if sess else None
+                if target is None:
+                    return "error"
+                pinned = is_session_pinned(target)
+            res = None if pinned else delete(card.session_id)
+        if res is None or res.status == "pinned":
+            if store is not None:
+                # Refresh the indexed pin, but leave the fingerprint for a full scan.
+                store.set_session_pinned(card.uid, True)
+            return "pinned"
     except Exception:
         return "error"
     finally:

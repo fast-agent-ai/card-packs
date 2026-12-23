@@ -91,7 +91,49 @@ def test_slash_command_and_completion():
         ctx = SimpleNamespace(arguments="herdr-plugin", is_tui=False)
         assert asyncio.run(finder.sessions_command(ctx)).message == "Installed test mod"
         ctx.arguments = "herdr-plugin --bogus"
-        assert asyncio.run(finder.sessions_command(ctx)).message == "Usage: /sessions herdr-plugin"
+        assert asyncio.run(finder.sessions_command(ctx)).message == "Usage: /session herdr-plugin"
         install.assert_called_once_with(PLUGIN)
     ctx = SimpleNamespace(completed_tokens=(), current_token="herdr")
     assert [item.value for item in asyncio.run(finder.complete_sessions(ctx))] == ["herdr-plugin"]
+
+
+def test_wsl_interop_discovers_windows_app_and_writes_bridge_path(tmp_path):
+    win_home = tmp_path / "mnt" / "c" / "Users" / "alice" / ".config" / "herdr-app"
+    win_home.mkdir(parents=True)
+    fake_exe = "/mnt/c/Users/alice/AppData/Local/Programs/herdr-app/herdr-app.exe"
+
+    def fake_which(name):
+        if name == "herdr-app":
+            return None
+        if name == "herdr-app.exe":
+            return fake_exe
+        if name == "wslpath":
+            return "/usr/bin/wslpath"
+        return None
+
+    seen_calls = []
+
+    def fake_run(argv, **kwargs):
+        seen_calls.append(argv)
+        if argv[0] == "/usr/bin/wslpath":
+            return subprocess.CompletedProcess(argv, 0, "C:\\Users\\alice\\.config\\herdr-app\\staged\n", "")
+        assert argv == [fake_exe, "check", "C:\\Users\\alice\\.config\\herdr-app\\staged"]
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    with (
+        patch.dict(os.environ, {"HERDR_APP_HOME": "", "XDG_CONFIG_HOME": ""}),
+        patch.object(installer, "_is_wsl", return_value=True),
+        patch.object(installer, "_wsl_windows_app_home", return_value=win_home),
+        patch.object(installer.shutil, "which", side_effect=fake_which),
+        patch.object(installer.subprocess, "run", side_effect=fake_run),
+    ):
+        assert installer.app_home() == win_home
+        msg = installer.install(PLUGIN)
+        assert "Installed the Session Finder mod" in msg
+        assert "already installed" in installer.install(PLUGIN)
+
+    target = win_home / "mods" / "session-finder"
+    assert sorted(p.name for p in target.iterdir()) == sorted(installer._FILES)
+    setting = (target / "settings.js").read_text().split(" = ")[1].strip().rstrip(";")
+    assert json.loads(setting) == str(PLUGIN / "finder_bridge.py")
+    assert len(seen_calls) == 2
