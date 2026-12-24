@@ -501,8 +501,8 @@ class PriceCalculatorTests(unittest.TestCase):
 
     def test_hf_route_pricing(self):
         # prompt 1M with 200k cached reads and 100k cache writes: 800k billed as input.
-        # Free cache storage does not waive processing new input, and no upstream
-        # publishes a separate write tariff, so writes use the ordinary input rate.
+        # Writes use the ordinary input rate except with a separate write tariff
+        # (GLM-5.4 on Amazon Bedrock).
         glm53 = ("zai-org/GLM-5.3", "zai-org/GLM-5.3:together", "ZAI-ORG/GLM-5.3")
         flash = ("zai-org/GLM-5.3-Flash", "zai-org/GLM-5.3-Flash:novita")
         cases = (
@@ -512,6 +512,12 @@ class PriceCalculatorTests(unittest.TestCase):
             ("zai-org/GLM-5.2:novita", "novita", 5.572),
             ("zai-org/GLM-5.2", "deepinfra", 2.271),
             ("zai-org/GLM-5.3", "deepinfra", 2.975),
+            ("zai-org/GLM-5.4:primeintellect", "primeintellect", 5.004),
+            ("zai-org/GLM-5.4", "modal", 5.572),
+            ("zai-org/GLM-5.4", "amazon-bedrock", 5.607),
+            ("zai-org/GLM-5.4", "inference-net", 5.322),
+            ("zai-org/GLM-5.4", "inferact-vllm", 7.712),
+            ("zai-org/GLM-5.4", "mistral", 5.556),
             ("zai-org/GLM-5.3-Flash", "deepinfra", 0.626),
             ("moonshotai/Kimi-K3.1-Pro", "fireworks-ai", 5.82),
             ("moonshotai/Kimi-K3", "fireworks-ai", 8.73),
@@ -591,6 +597,8 @@ class PriceCalculatorTests(unittest.TestCase):
 
     def test_hf_routes_do_not_cross_boundaries(self):
         for model, provider, upstream in (
+            ("zai-org/GLM-5.4", "hf", None),
+            ("zai-org/GLM-5.4", "hf", "deepinfra"),
             ("zai-org/GLM-5.3", "hf", None),
             ("zai-org/GLM-5.3", "hf", "nscale"),
             ("zai-org/GLM-5.3", "hf", "baseten"),

@@ -2,6 +2,10 @@
 
 Code with Hugging Face Inference providers.
 
+The default `glm` alias selects GLM-5.4 on Prime Intellect with programmatic
+tool calling in fast-agent 0.11.5. Use `fast-agent go --model glm54:modal` for
+Modal or `fast-agent go --model "glm?ptc=off"` for direct calls.
+
 ## Authentication
 
 Use the Hugging Face CLI to authenticate:

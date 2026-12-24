@@ -198,6 +198,23 @@ class PricingCatalogTests(unittest.TestCase):
                 else:
                     self.assertAlmostEqual(live, expected)
 
+    def test_glm54_hf_cache_writes_live_and_stored(self):
+        catalog = pricing.load_catalog()
+        for upstream, expected in (
+            ("primeintellect", 5.004),
+            ("modal", 5.572),
+            ("amazon-bedrock", 5.607),
+        ):
+            with self.subTest(upstream=upstream):
+                attempt = _attempt(
+                    "zai-org/GLM-5.4", provider="hf", upstream_provider=upstream,
+                    prompt=1_000_000, cache_read=200_000, cache_write=100_000, output=1_000_000,
+                )
+                self.assertAlmostEqual(pricing.call_cost(attempt, catalog=catalog), expected)
+                self.assertAlmostEqual(
+                    pricing.price_stored_call(**_stored_fields(attempt), catalog=catalog), expected
+                )
+
     def test_anthropic_one_hour_cache_writes_price_live_and_stored(self):
         catalog = _test_catalog()
         attempt = _attempt(

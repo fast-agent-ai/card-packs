@@ -69,9 +69,9 @@ different tariff through different upstream inference providers, and for
 DeepSeek's peak/off-peak schedule. Provider-specific rules take precedence over
 provider-neutral fallbacks.
 
-### Hugging Face router rates — December 23, 2026
+### Hugging Face router rates — December 24, 2026
 
-Catalog `2026-12-23.1` uses the [HF router listing](https://router.huggingface.co/v1/models)
+Catalog `2026-12-24.1` uses the [HF router listing](https://router.huggingface.co/v1/models)
 for the current fast-agent routes. Rates below are USD per million tokens.
 The calculator prefers reported cost. Otherwise it requires an identified
 upstream, even for auto-routed Kimi K2.5 and GPT-OSS 20B. Where HF lists no
@@ -84,6 +84,12 @@ separate cache-read price, the estimate uses the input rate.
 | Kimi K2.6 | DeepInfra | 0.75 | 0.15 | 3.50 |
 | Kimi K2.5 | Azure | 0.60 | 0.10 | 3.00 |
 | Kimi K2.5 | Amazon Bedrock | 0.60 | 0.60 | 3.00 |
+| GLM 5.4 | Prime Intellect | 1.20 | 0.22 | 4.00 |
+| GLM 5.4 | Inference.net | 1.35 | 0.21 | 4.20 |
+| GLM 5.4 | Inferact-vLLM | 1.39 | 0.50 | 6.50 |
+| GLM 5.4 | Baseten, Mistral | 1.40 | 0.18 | 4.40 |
+| GLM 5.4 | Amazon Bedrock (cache write: 1.75) | 1.40 | 0.26 | 4.40 |
+| GLM 5.4 | Crusoe, Friendli, Inworld, Modal, Nebius, Parasail, PrimaLabs | 1.40 | 0.26 | 4.40 |
 | GLM 5.3 | DeepInfra | 0.5625 | 0.125 | 2.50 |
 | GLM 5.3 Flash | DeepInfra | 0.15 | 0.03 | 0.50 |
 | GLM 5.2 | DeepInfra | 0.5625 | 0.105 | 1.80 |
